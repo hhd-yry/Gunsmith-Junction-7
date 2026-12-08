@@ -19,11 +19,11 @@ def _unit(v):
 class Camera:
     """正交相机。az：绕 Y 轴从 +Z 转向 +X 的角度（0 = 从枪身右侧看）；el：仰角。"""
 
-    def __init__(self, az_deg: float, el_deg: float, width: int, height: int) -> None:
+    def __init__(self, az_deg: float, el_deg: float, width: int, height: int, up=(0.0, 1.0, 0.0)) -> None:
         az, el = math.radians(az_deg), math.radians(el_deg)
         self.to_cam = np.array([math.sin(az) * math.cos(el), math.sin(el), math.cos(az) * math.cos(el)])
         self.fwd = -self.to_cam
-        self.right = _unit(np.cross(self.fwd, [0.0, 1.0, 0.0]))
+        self.right = _unit(np.cross(self.fwd, up))
         self.up = np.cross(self.right, self.fwd)
         self.w, self.h = width, height
         self.mid = np.zeros(2)  # 画面中心对应的 (右, 上) 世界坐标

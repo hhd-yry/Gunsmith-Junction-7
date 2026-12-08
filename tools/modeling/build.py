@@ -2,15 +2,19 @@
 """生成手枪部件 .glb，自检并渲染预览图。
 
 用法（任意目录）：
-    python build.py barrel
+    python build.py                # 全部已实现的部件
+    python build.py barrel slide   # 指定部件
 
 输出：
-    delivery/barrel.glb
-    tools/modeling/preview/barrel_preview.png    三视图 + 尺寸标注
-    tools/modeling/preview/barrel_context.png    装进 9 个槽位后的样子
+    delivery/<id>.glb
+    tools/modeling/preview/<id>_preview.png    三视图 + 尺寸标注
+    tools/modeling/preview/assembly_context.png  已实现部件装进 9 个槽位后的样子
+
+所有形体都按装配坐标（毫米，+X 枪口 / +Y 上 / +Z 右侧）设计，再把包围盒中心移到原点。
 """
 from __future__ import annotations
 
+import math
 import sys
 from pathlib import Path
 
@@ -18,7 +22,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from gj7lib import glb, render
-from gj7lib.mesh import MM, Mesh, add_lathe
+from gj7lib.mesh import MM, Mesh, add_lathe, ring_sequence
 from gj7lib.specs import SLOTS
 from gj7lib.uv import pack_islands
 
@@ -31,8 +35,10 @@ INK = (52, 50, 48)
 RULE = (200, 196, 190)
 
 
+# ── 部件 ────────────────────────────────────────────────────
+
 def build_barrel() -> Mesh:
-    """枪管：圆柱 + 膛口端加粗台阶 + 膛孔。包围盒 105 × 18 × 18 mm，原点在包围盒中心。"""
+    """枪管：圆柱 + 膛口端加粗台阶 + 膛孔。包围盒 105 × 18 × 18 mm。"""
     m = Mesh()
     x0, x1 = -52.5, 52.5
     add_lathe(m, [
@@ -53,13 +59,258 @@ def build_barrel() -> Mesh:
     return m
 
 
+SLIDE_GROOVES = (-22.0, -16.0, -10.0, -4.0, 2.0)   # 侧面防滑纹：每条 3 mm 宽、1 mm 深
+SLIDE_SLOT = (-56.0, -26.0)                        # 拉机柄槽：30 × 6 mm，深 2 mm
+SLIDE_REAR_SIGHT = (-65.0, -57.0)
+SLIDE_FRONT_SIGHT = (104.5, 112.0)
+
+
+def slide_section(x: float) -> list[tuple[float, float, float]]:
+    """套筒在 x 处的横截面，16 个点：从右下角起，沿右侧向上，越过顶面，再沿左侧向下。"""
+    zs = 13.0 if any(g <= x <= g + 3.0 for g in SLIDE_GROOVES) else 14.0
+    zslot = 12.0 if SLIDE_SLOT[0] <= x <= SLIDE_SLOT[1] else zs
+    top, floor = 52.5, 51.0                       # 顶面、瞄具凹槽底
+    if SLIDE_REAR_SIGHT[0] <= x <= SLIDE_REAR_SIGHT[1]:
+        top, floor = 55.0, 53.5                   # 照门：凸起 2.5 mm，中间留缺口
+    if SLIDE_FRONT_SIGHT[0] <= x <= SLIDE_FRONT_SIGHT[1]:
+        floor = 55.0                              # 准星：凹槽底升到顶
+    scale = 1.0
+    if x > 113.5:                                 # 前端圆角：俯视呈椭圆收窄
+        scale = math.sqrt(max(1.0 - ((x - 113.5) / 14.8) ** 2, 0.0))
+        floor = top
+    if x > 125.5:                                 # 前端上缘倒角
+        top -= x - 125.5
+        floor = top
+    inset = 1.0 if x <= -67.5 else 0.0            # 后端倒角
+    right = [
+        (14.0, 25.0 + inset), (zs, 28.0), (zslot, 31.0), (zslot, 37.0),
+        (zs, 49.5), (11.0, top - inset), (4.0, top - inset), (3.5, floor - inset),
+    ]
+    right = [(z * scale - inset, y) for z, y in right]
+    pts = right + [(-z, y) for z, y in reversed(right)]
+    return [(x, y, z) for z, y in pts]
+
+
+def build_slide() -> Mesh:
+    """套筒：最长的件。顶部瞄具凹槽 + 照门 / 准星，侧面防滑纹，后端拉机柄槽，前端圆角。
+    包围盒 195 × 30 × 28 mm。"""
+    xs = [-67.5, -66.5, -65.0, -57.0, -56.0, -26.0, -25.0]
+    for g in SLIDE_GROOVES:
+        xs += [g - 0.4, g, g + 3.0, g + 3.4]
+    xs += [103.0, 104.5, 112.0, 113.5, 115.0, 119.0, 122.5, 125.5, 127.5]
+    m = Mesh()
+    ring_sequence(m, [slide_section(x) for x in xs])
+    return m
+
+
+FRAME_SLOTS = ((24.0, 29.0), (38.0, 43.0), (52.0, 57.0))   # 前部导轨的横槽：每条 5 mm 宽、2 mm 深
+
+
+def frame_section(x: float) -> list[tuple[float, float, float]]:
+    """套筒座在 x 处的横截面，10 个点：右下角起，沿右侧向上，再沿左侧向下。"""
+    zb = 13.0 if x <= -30.0 else 10.0     # 后段是握把接口（满宽），前段下部收窄成导轨
+    yb = -14.0 if any(a <= x <= b for a, b in FRAME_SLOTS) else -16.0
+    top = 16.0 if x <= -46.0 else 13.0    # 后部击针座凸起
+    inset = 1.0 if abs(x) >= 70.0 else 0.0
+    right = [(zb, yb + inset), (zb, -11.0), (13.0, -9.0), (13.0, 11.0), (10.0, top - inset)]
+    right = [(z - inset, y) for z, y in right]
+    pts = right + [(-z, y) for z, y in reversed(right)]
+    return [(x, y, z) for z, y in pts]
+
+
+def build_frame() -> Mesh:
+    """套筒座：长条块，后下方握把接口，前部导轨，后部击针座。包围盒 140 × 32 × 26 mm。"""
+    xs = [-70.0, -69.0, -46.0, -44.0, -30.0, -26.0]
+    for a, b in FRAME_SLOTS:
+        xs += [a - 0.5, a, b, b + 0.5]
+    xs += [69.0, 70.0]
+    m = Mesh()
+    ring_sequence(m, [frame_section(x) for x in xs])
+    return m
+
+
+GRIP_WELL = (-55.0, -41.0, 9.5)                    # 弹匣井：X 范围、半宽（弹匣体 12 × 17，四周留 1 mm）
+GRIP_WELL_TOP = -57.5                              # 井深 40 mm
+GRIP_PANEL = (-85.5, -30.5)                        # 侧面防滑纹面板的 Y 范围
+GRIP_GROOVES = (-35.0, -42.0, -49.0, -56.0, -63.0, -70.0, -77.0)   # 面板上的横槽：每条 3 mm 高
+
+
+def grip_rear(y: float) -> float:
+    """握把后缘：下段后倾约 8.6°，上段向前收成虎口弧线，顶端向后伸出。"""
+    if y <= -35.0:
+        return -65.0 + (y + 97.5) * (9.5 / 62.5)
+    if y <= -25.0:
+        return -55.5 + (y + 35.0) * 0.1
+    if y <= -17.5:
+        return -56.5 + (y + 25.0) * (3.5 / 7.5)
+    if y <= -14.0:
+        return -60.0 + (y + 17.5) * (5.0 / 3.5)
+    return -65.0
+
+
+def grip_front(y: float) -> float:
+    """握把前缘：前倾约 4.4°。"""
+    return -31.0 + (y + 12.5) * (6.5 / 85.0)
+
+
+def grip_panel(y: float) -> float:
+    """握把侧面防滑纹：面板下沉 0.8 mm，其中 7 条横槽再下沉 0.7 mm。返回该高度的半宽。"""
+    if not (GRIP_PANEL[0] <= y <= GRIP_PANEL[1]):
+        return 14.0
+    if any(g - 3.0 <= y <= g for g in GRIP_GROOVES):
+        return 12.5
+    return 13.2
+
+
+def grip_section(y: float) -> list[tuple[float, float, float]]:
+    """握把在高度 y 处的水平截面，12 个点：从后缘右角起，沿右侧向前，再沿左侧向后。"""
+    xr, xf, zp, c = grip_rear(y), grip_front(y), grip_panel(y), 4.0
+    right = [(xr, 10.0), (xr + c, 14.0), (xr + c + 1.5, zp), (xf - c - 1.5, zp), (xf - c, 14.0), (xf, 10.0)]
+    pts = right + [(x, -z) for x, z in reversed(right)]
+    return [(x, y, z) for x, z in pts]
+
+
+def well_ring(y: float, outer) -> list[tuple[float, float, float]]:
+    """弹匣井在高度 y 处的轮廓：把外轮廓的每个点沿径向投到井的矩形上，保证与外轮廓一一对应。"""
+    x0, x1, hz = GRIP_WELL
+    cx = (x0 + x1) / 2
+    out = []
+    for px, _py, pz in outer:
+        dx, dz = px - cx, pz
+        tx = ((x1 - cx) / dx if dx > 0 else (x0 - cx) / dx) if abs(dx) > 1e-9 else math.inf
+        tz = (hz / dz if dz > 0 else -hz / dz) if abs(dz) > 1e-9 else math.inf
+        t = min(tx, tz)
+        out.append((cx + dx * t, y, dz * t))
+    return out
+
+
+def build_grip() -> Mesh:
+    """握把：向下略后倾的板状，侧面有防滑纹，底部开口装弹匣。包围盒 34 × 85 × 28 mm。"""
+    ys = [-12.5, -14.0, -17.5, -25.0, -30.0, GRIP_PANEL[1]]
+    for g in GRIP_GROOVES:
+        ys += [g + 0.3, g, g - 3.0, g - 3.3]
+    ys += [GRIP_PANEL[0], -86.0, -97.5]
+    rings = [grip_section(y) for y in ys]
+    rings.append(well_ring(-97.5, rings[-1]))        # 底面：从外轮廓折进弹匣井
+    rings.append(well_ring(GRIP_WELL_TOP, rings[-2]))  # 井壁向上 40 mm，再封顶
+    m = Mesh()
+    ring_sequence(m, rings)
+    return m
+
+
+PARTS = {"barrel": build_barrel, "slide": build_slide, "frame": build_frame, "grip": build_grip}
+
+# 特征探针：(说明, 起点, 方向, 取哪个轴的坐标, 设计值)，坐标为装配坐标毫米
+PROBES = {
+    "slide": [
+        ("拉机柄槽底（深 2 mm）", (-41, 34, 100), (0, 0, -1), 2, 12.0),
+        ("拉机柄槽以外侧面", (-60, 34, 100), (0, 0, -1), 2, 14.0),
+        ("防滑纹槽底（深 1 mm）", (-20.5, 40, 100), (0, 0, -1), 2, 13.0),
+        ("防滑纹之间的棱", (-17.5, 40, 100), (0, 0, -1), 2, 14.0),
+        ("瞄具凹槽底", (0, 100, 0), (0, -1, 0), 1, 51.0),
+        ("顶面", (0, 100, 8), (0, -1, 0), 1, 52.5),
+        ("照门缺口", (-61, 100, 0), (0, -1, 0), 1, 53.5),
+        ("照门顶", (-61, 100, 6), (0, -1, 0), 1, 55.0),
+        ("准星顶", (108, 100, 0), (0, -1, 0), 1, 55.0),
+        ("前端面", (200, 40, 0), (-1, 0, 0), 0, 127.5),
+        ("底面", (0, -100, 0), (0, 1, 0), 1, 25.0),
+    ],
+    "frame": [
+        ("击针座顶", (-58, 100, 0), (0, -1, 0), 1, 16.0),
+        ("中段顶面", (0, 100, 0), (0, -1, 0), 1, 13.0),
+        ("导轨槽底（深 2 mm）", (26.5, -100, 0), (0, 1, 0), 1, -14.0),
+        ("导轨底面", (33, -100, 0), (0, 1, 0), 1, -16.0),
+        ("侧面", (0, 0, 100), (0, 0, -1), 2, 13.0),
+        ("导轨侧面", (33, -13, 100), (0, 0, -1), 2, 10.0),
+        ("握把接口侧面", (-50, -13, 100), (0, 0, -1), 2, 13.0),
+    ],
+    "grip": [
+        ("弹匣井顶（深 40 mm）", (-48, -200, 0), (0, 1, 0), 1, -57.5),
+        ("底面", (-60, -200, 0), (0, 1, 0), 1, -97.5),
+        ("防滑纹面板", (-45, -40, 100), (0, 0, -1), 2, 13.2),
+        ("防滑纹横槽", (-45, -36.5, 100), (0, 0, -1), 2, 12.5),
+        ("面板以外侧面", (-45, -90, 100), (0, 0, -1), 2, 14.0),
+        ("前缘（下段）", (100, -90, 0), (-1, 0, 0), 0, grip_front(-90.0)),
+        ("后缘（下段）", (-200, -90, 0), (1, 0, 0), 0, grip_rear(-90.0)),
+        ("后缘（虎口最窄处）", (-200, -35, 0), (1, 0, 0), 0, -55.5),
+    ],
+}
+
+# 预览图第三个面板的视角
+THIRD = {
+    "barrel": ("front", "枪口端视（从 +X 看）"),
+    "slide": ("top", "俯视（从 +Y 看）"),
+    "frame": ("front", "前端视（从 +X 看）"),
+    "grip": ("bottom", "仰视（从 −Y 看，弹匣井开口）"),
+}
+
+
+# ── 生成与自检 ──────────────────────────────────────────────
+
+def build_part(part: str):
+    """生成一个部件，返回 (网格, 包围盒中心在装配坐标中的位置[毫米])。"""
+    mesh = PARTS[part]()
+    center = mesh.recenter()
+    if any(n is None for n in mesh.nrm):
+        mesh.finalize_normals()  # 回转体已带显式法线，不需要重算，保持文件逐字节不变
+    pack_islands(mesh)
+    return mesh, center
+
+
+def probe(d, center, origin, direction, axis) -> float | None:
+    """从装配坐标（毫米）发射线，返回命中点在该轴上的装配坐标（毫米）。"""
+    o = (np.asarray(origin, dtype=float) - center) * MM
+    hit = glb.first_hit(d["P"], d["T"], o, direction)
+    return None if hit is None else float((o[axis] + hit[0] * direction[axis]) / MM + center[axis])
+
+
+def build_and_check(part: str):
+    _sid, _label, size, _off, color = next(s for s in SLOTS if s[0] == part)
+    mesh, center = build_part(part)
+    P, N, T = mesh.arrays()
+    out = DELIVERY / f"{part}.glb"
+    glb.write_glb(out, part, P, N, np.array(mesh.uv), T, color)
+    print(f"\n== {part} ==\n写出 {out.relative_to(ROOT)}（{out.stat().st_size} 字节，{len(P)} 顶点，{len(T)} 三角面）")
+
+    rows = glb.check_glb(out, size)
+    d = glb.read_glb(out)
+    if part == "barrel":
+        hit = glb.first_hit(d["P"], d["T"], (1.0, 0.0, 0.0), (-1.0, 0.0, 0.0))
+        x_hit = (1.0 - hit[0]) / MM if hit else float("nan")
+        rows.append((abs(x_hit - 44.5) < 0.01, "朝向：膛口在 +X",
+                     f"沿轴线从 +X 射入，首个命中点 x = {x_hit:.2f} mm（膛孔底在 44.50 mm）"))
+    for label, origin, direction, axis, expect in PROBES.get(part, []):
+        got = probe(d, center, origin, direction, axis)
+        rows.append((got is not None and abs(got - expect) < 0.05, f"特征：{label}",
+                     "未命中" if got is None else f"实测 {got:.2f} mm，设计 {expect:.2f} mm"))
+
+    failed = 0
+    for ok, name, detail in rows:
+        print(f"  [{'通过' if ok else '失败'}] {name}：{detail}")
+        failed += not ok
+    print(f"  自检：{'全部通过' if not failed else f'{failed} 项未通过'}")
+    return (P, N, T), color, size, failed
+
+
+# ── 预览图 ──────────────────────────────────────────────────
+
+def _camera(view: str, w: int, h: int) -> render.Camera:
+    if view == "top":
+        return render.Camera(0, 90, w, h, up=(0, 0, -1))
+    if view == "bottom":
+        return render.Camera(0, -90, w, h, up=(0, 0, 1))
+    if view == "front":
+        return render.Camera(90, 0, w, h)
+    return render.Camera(0, 0, w, h)
+
+
 def _panel(P, N, T, color, cam: render.Camera, ss: int = 3) -> Image.Image:
     img, zbuf = render.render([{"P": P, "N": N, "T": T, "color": color}], cam, ss=ss, bg=BG)
     render.draw_segments(img, zbuf, cam, render.crease_segments(P, T), (0.10, 0.10, 0.12), ss=ss, alpha=0.55)
     return render.to_image(img, ss)
 
 
-def preview(part: str, P, N, T, color, vlabel: str) -> Path:
+def preview(part: str, P, N, T, color, size, vlabel: str) -> Path:
     W, H = 1800, 920
     canvas = Image.new("RGB", (W, H), tuple(int(c * 255) for c in BG))
     draw = ImageDraw.Draw(canvas)
@@ -83,7 +334,7 @@ def preview(part: str, P, N, T, color, vlabel: str) -> Path:
     for x in (a[0], b[0]):
         draw.line([(x, y - 9), (x, y + 9)], fill=INK, width=2)
         draw.line([(x, oy + a[1] + 8), (x, y - 9)], fill=RULE, width=1)
-    label = f"{(mx[0] - mn[0]) / MM:.0f} mm"
+    label = f"{size[0]:.0f} mm"
     draw.text(((a[0] + b[0]) / 2 - draw.textlength(label, font=f_dim) / 2, y + 10), label, fill=INK, font=f_dim)
     x = b[0] + 34
     draw.line([(x, oy + a[1]), (x, oy + b[1])], fill=INK, width=2)
@@ -91,10 +342,11 @@ def preview(part: str, P, N, T, color, vlabel: str) -> Path:
         draw.line([(x - 9, yy), (x + 9, yy)], fill=INK, width=2)
     draw.text((x + 14, oy + (a[1] + b[1]) / 2 - 17), vlabel, fill=INK, font=f_dim)
 
-    # C：枪口端视
-    cam = render.Camera(90, 0, W - pw, ph).fit(P, pad=0.14)
+    # C：第三个视角
+    view, title = THIRD[part]
+    cam = _camera(view, W - pw, ph).fit(P, pad=0.14)
     canvas.paste(_panel(P, N, T, color, cam), (pw, oy))
-    draw.text((pw + 24, oy + 18), "枪口端视（从 +X 看）", fill=INK, font=f_title)
+    draw.text((pw + 24, oy + 18), title, fill=INK, font=f_title)
 
     draw.line([(0, oy), (W, oy)], fill=RULE, width=1)
     draw.line([(pw, oy), (pw, H)], fill=RULE, width=1)
@@ -103,72 +355,70 @@ def preview(part: str, P, N, T, color, vlabel: str) -> Path:
     return out
 
 
-def context(part: str, P, N, T, color) -> Path:
-    """把真实部件放进 9 个槽位，其余 8 件画成占位包围盒，看整体比例。"""
+def context(solids: dict) -> Path:
+    """已实现的部件画成实体，其余槽位画成占位包围盒。solids: {id: (P, N, T)}，坐标为部件局部坐标。"""
     W, H = 1600, 900
-    Pw = P + np.array(next(s for s in SLOTS if s[0] == part)[3]) * MM
-    boxes = [(sid, label, np.array(off) * MM, np.array(size) * MM / 2, col)
-             for sid, label, size, off, col in SLOTS]
-    corners = [c + h * np.array([sx, sy, sz]) for _, _, c, h, _ in boxes
-               for sx in (-1, 1) for sy in (-1, 1) for sz in (-1, 1)]
-    cam = render.Camera(32, 20, W, H).fit(np.concatenate([Pw, np.array(corners)]), pad=0.08)
-    img, zbuf = render.render([{"P": Pw, "N": N, "T": T, "color": color}], cam, ss=3, bg=BG)
-    render.draw_segments(img, zbuf, cam, render.crease_segments(Pw, T), (0.10, 0.10, 0.12), ss=3, alpha=0.55)
-    for sid, _label, c, h, col in boxes:
-        if sid != part:
+    items, corners = [], []
+    for sid, _label, size, off, col in SLOTS:
+        c, h = np.array(off) * MM, np.array(size) * MM / 2
+        if sid in solids:
+            P, N, T = solids[sid]
+            items.append({"P": P + c, "N": N, "T": T, "color": col})
+            corners += [P.min(axis=0) + c, P.max(axis=0) + c]
+        else:
+            corners += [c + h * np.array([sx, sy, sz]) for sx in (-1, 1) for sy in (-1, 1) for sz in (-1, 1)]
+    cam = render.Camera(32, 20, W, H).fit(np.array(corners), pad=0.08)
+    img, zbuf = render.render(items, cam, ss=3, bg=BG)
+    for sid, _label, size, off, col in SLOTS:
+        c, h = np.array(off) * MM, np.array(size) * MM / 2
+        if sid in solids:
+            P, _N, T = solids[sid]
+            render.draw_segments(img, zbuf, cam, render.crease_segments(P + c, T), (0.10, 0.10, 0.12), ss=3, alpha=0.55)
+        else:
             render.draw_segments(img, zbuf, cam, render.box_edges(c, h), col, ss=3, alpha=0.9)
     im = render.to_image(img, 3)
     draw = ImageDraw.Draw(im, "RGBA")
     f = render.font(24)
-    for sid, label, c, _h, col in boxes:
-        x, y, _ = cam.project([c])[0]
-        text = label + ("（实体）" if sid == part else "")
-        tw = draw.textlength(text, font=f)
-        box = [x - tw / 2 - 8, y - 18, x + tw / 2 + 8, y + 18]
-        draw.rectangle(box, fill=(255, 255, 255, 215), outline=tuple(int(v * 255) for v in col) + (255,))
-        draw.text((x - tw / 2, y - 17), text, fill=INK, font=f)
-    draw.text((24, 18), "枪管装入 9 个槽位后的样子：其余 8 件为占位包围盒", fill=INK, font=render.font(26))
-    out = PREVIEW / f"{part}_context.png"
+    names = "、".join(label for sid, label, *_ in SLOTS if sid in solids)
+    draw.text((24, 18), f"装入 9 个槽位：{names}为实体，其余为占位包围盒", fill=INK, font=render.font(26))
+    x0, y0, row = 24, H - 24 - 9 * 34 - 16, 34
+    draw.rectangle([x0 - 10, y0 - 10, x0 + 330, H - 16], fill=(255, 255, 255, 215), outline=RULE + (255,))
+    for i, (sid, label, _size, _off, col) in enumerate(SLOTS):
+        y = y0 + i * row
+        rgb = tuple(int(v * 255) for v in col)
+        box = [x0, y + 4, x0 + 20, y + 24]
+        if sid in solids:
+            draw.rectangle(box, fill=rgb + (255,), outline=INK + (255,))
+        else:
+            draw.rectangle(box, outline=rgb + (255,), width=2)
+        draw.text((x0 + 32, y), f"{label}（{'实体' if sid in solids else '占位包围盒'}）", fill=INK, font=f)
+    out = PREVIEW / "assembly_context.png"
     im.save(out)
     return out
 
 
 def main() -> int:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # Windows 控制台默认是 GBK
-    part = sys.argv[1] if len(sys.argv) > 1 else "barrel"
-    if part != "barrel":
-        print("目前只实现了试样 barrel。需求书第 6 节：试样通过之前，不做后面的部件。")
+    names = sys.argv[1:] or list(PARTS)
+    unknown = [n for n in names if n not in PARTS]
+    if unknown:
+        print(f"未知部件：{', '.join(unknown)}。已实现：{', '.join(PARTS)}")
         return 2
-    _sid, _label, size, _off, color = next(s for s in SLOTS if s[0] == part)
-
-    mesh = build_barrel()
-    mesh.recenter()
-    uv_info = pack_islands(mesh)
-    P, N, T = mesh.arrays()
-    out = DELIVERY / f"{part}.glb"
-    glb.write_glb(out, part, P, N, np.array(mesh.uv), T, color)
-    print(f"写出 {out.relative_to(ROOT)}（{out.stat().st_size} 字节，{len(P)} 顶点，{len(T)} 三角面）")
-    print(f"UV：{uv_info['islands']} 个岛，打包填充率 {uv_info['fill'] * 100:.0f}%，"
-          f"拉伸各向异性 {uv_info['stretch']:.2f}")
-
-    rows = glb.check_glb(out, size)
-    d = glb.read_glb(out)
-    hit = glb.first_hit(d["P"], d["T"], (1.0, 0.0, 0.0), (-1.0, 0.0, 0.0))
-    x_hit = (1.0 - hit[0]) / MM if hit else float("nan")
-    rows.append((abs(x_hit - 44.5) < 0.01, "朝向：膛口在 +X",
-                 f"沿轴线从 +X 射入，首个命中点 x = {x_hit:.2f} mm（膛孔底在 44.50 mm）"))
-
-    print("\n自检（需求书第 8 节验收清单）")
-    failed = 0
-    for ok, name, detail in rows:
-        print(f"  [{'通过' if ok else '失败'}] {name}：{detail}")
-        failed += not ok
 
     PREVIEW.mkdir(parents=True, exist_ok=True)
-    a = preview(part, P, N, T, color, f"直径 {size[1]:.0f} mm")
-    b = context(part, P, N, T, color)
-    print(f"\n预览图：{a.relative_to(ROOT)}、{b.relative_to(ROOT)}")
-    print(f"自检结果：{'全部通过' if not failed else f'{failed} 项未通过'}")
+    solids, failed = {}, 0
+    for part in names:
+        (P, N, T), color, size, bad = build_and_check(part)
+        failed += bad
+        solids[part] = (P, N, T)
+        vlabel = f"直径 {size[1]:.0f} mm" if part == "barrel" else f"{size[1]:.0f} mm"
+        print("预览图：" + str(preview(part, P, N, T, color, size, vlabel).relative_to(ROOT)))
+    for part in PARTS:  # 装配图要画全部已实现的部件，不只是这次生成的
+        if part not in solids:
+            mesh, _center = build_part(part)
+            solids[part] = mesh.arrays()
+    print("装配图：" + str(context(solids).relative_to(ROOT)))
+    print(f"\n自检结果：{'全部通过' if not failed else f'{failed} 项未通过'}")
     return 1 if failed else 0
 
 
