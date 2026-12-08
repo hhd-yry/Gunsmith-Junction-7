@@ -1,0 +1,36 @@
+# 仓库内统一 LF，工作区由 Git 按平台转换
+* text=auto eol=lf
+
+# ── Godot 文本格式 ───────────────────────────────────────
+*.gd        text eol=lf
+*.gdshader  text eol=lf
+*.tscn      text eol=lf
+*.tres      text eol=lf
+*.godot     text eol=lf
+*.cfg       text eol=lf
+*.import    text eol=lf
+*.json      text eol=lf
+*.md        text eol=lf
+*.yml       text eol=lf
+*.yaml      text eol=lf
+
+# ── 二进制素材：不 diff、不合并 ──────────────────────────
+*.png       binary
+*.jpg       binary
+*.jpeg      binary
+*.webp      binary
+*.tga       binary
+*.exr       binary
+*.hdr       binary
+*.glb       binary
+*.blend     binary
+*.fbx       binary
+*.obj       binary
+*.wav       binary
+*.ogg       binary
+*.mp3       binary
+*.ttf       binary
+*.otf       binary
+*.exe       binary
+*.dll       binary
+*.pck       binary

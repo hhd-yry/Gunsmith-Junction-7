@@ -1,0 +1,43 @@
+# ── Godot 4 ──────────────────────────────────────────────
+# 导入缓存，跟机器和引擎版本绑定，绝对不能提交
+.godot/
+/android/
+
+# 导入产物 / 翻译产物
+.import/
+*.translation
+
+# 导出配置可能含本地路径与签名信息
+export_presets.cfg
+
+# 导出输出
+build/
+dist/
+*.pck
+
+# Mono / C#（当前用 GDScript，保留以防切 .NET 版）
+.mono/
+data_*/
+mono_crash.*.json
+
+# ── 操作系统 ─────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ── 编辑器 ───────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*~
+
+# ── Python（tools/ 下的求解器参考实现）──────────────────
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# ── 本地临时文件 ─────────────────────────────────────────
+*.local.*
+scratch/
