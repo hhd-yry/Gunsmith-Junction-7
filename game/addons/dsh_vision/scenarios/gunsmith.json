@@ -44,7 +44,19 @@
     { "wait": 3 },
     { "key_up": "F" },
     { "wait": 24 },
-    { "shot": "07_back_to_idle" },
+
+    { "_comment": "调试快捷键 P：一次性装完剩余零件", "key_down": "P" },
+    { "wait": 3 },
+    { "key_up": "P" },
+    { "mouse": [120, 470] },
+    { "wait": 30 },
+    { "shot": "07_assembled" },
+
+    { "_comment": "T：交付验收", "key_down": "T" },
+    { "wait": 3 },
+    { "key_up": "T" },
+    { "wait": 20 },
+    { "shot": "08_delivered" },
 
     { "quit": true }
   ]

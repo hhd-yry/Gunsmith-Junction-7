@@ -1,0 +1,15 @@
+{
+  "id": "order_001",
+  "customer": "霍尔上尉",
+  "faction": "铁垒",
+  "budget": 1800,
+  "reward": 900,
+  "deadline_days": 12,
+  "flavor": "制式 9mm 手枪一把。原厂件，不许花哨改装。",
+  "spec": {
+    "group_moa_max": 6.0,
+    "mass_g_max": 950.0,
+    "velocity_fps_min": 1000.0,
+    "velocity_fps_max": 1300.0
+  }
+}

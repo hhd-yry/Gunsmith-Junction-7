@@ -72,10 +72,13 @@ var _readout: RichTextLabel
 var _message: Label
 var _info_panel: PanelContainer
 var _info_label: RichTextLabel
+var _order: Dictionary = {}
+var _delivered := false
 
 
 func _ready() -> void:
 	_balance = Ballistics.load_balance()
+	_order = _load_order()
 	_slots = _pistol_slots()
 	_build_environment()
 	_build_room()
@@ -183,6 +186,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			_toggle_focus()
 		elif key.keycode == KEY_ESCAPE:
 			_escape()
+		elif key.keycode == KEY_T:
+			_deliver()
+		elif key.keycode == KEY_P and _debug_mouse != null:
+			_debug_autofill()
 		return
 
 	if event is InputEventMouseButton:
@@ -421,7 +428,7 @@ func _finish_place(part: Node3D, index: int) -> void:
 
 	if _current_index >= _slots.size():
 		_complete = true
-		_set_message("装配完成 —— 一把 9mm 击击手枪")
+		_set_message("装配完成 —— 按 T 交枪")
 	_refresh_all()
 
 
@@ -670,6 +677,34 @@ func _refresh_readout() -> void:
 		_readout.text = _detail_text(_focus_part)
 		return
 
+	var state := _current_state()
+	var result: Dictionary = state["result"]
+	var mass: float = state["mass"]
+
+	var lines: Array[String] = []
+	lines.append("[color=#c9a227]9mm 击针手枪[/color]")
+	lines.append("进度   [b]%d / %d[/b]" % [_current_index, _slots.size()])
+	if _current_index < _slots.size():
+		lines.append("下一步 [b]%s[/b]" % str(_slots[_current_index].label))
+	elif _delivered:
+		lines.append("[color=#7fbf7f]已交付[/color]")
+	else:
+		lines.append("[color=#7fbf7f]装配完成 · 按 T 交枪[/color]")
+	lines.append("[color=#5a5a5a]──────────────[/color]")
+	lines.append("初速   [b]%.0f[/b] fps" % float(result["muzzle_velocity_fps"]))
+	lines.append("精度   [b]%.2f[/b] MOA" % float(result["group_moa"]))
+	lines.append("全重   [b]%.0f[/b] g" % mass)
+	lines.append("后坐   [b]%.2f[/b] fps" % float(result["recoil_velocity_fps"]))
+
+	if not _order.is_empty():
+		lines.append("[color=#5a5a5a]──────────────[/color]")
+		lines.append(_order_block())
+
+	_readout.text = "\n".join(lines)
+
+
+## 当前已装零件求出的整枪结果
+func _current_state() -> Dictionary:
 	var build := PISTOL_BASE.duplicate()
 	var mass := 0.0
 	for i in _current_index:
@@ -677,26 +712,111 @@ func _refresh_readout() -> void:
 		build.merge(slot.get("values", {}), true)
 		mass += float(slot.get("mass_g", 0.0))
 	build["total_mass_g"] = mass
+	return {"result": Ballistics.solve(build, _balance), "mass": mass}
 
-	var result := Ballistics.solve(build, _balance)
+
+## 订单验收标准的逐项判定
+func _evaluate() -> Array:
+	var checks: Array = []
+	if _order.is_empty():
+		return checks
+
+	var spec: Dictionary = _order.get("spec", {})
+	var state := _current_state()
+	var result: Dictionary = state["result"]
 	var velocity := float(result["muzzle_velocity_fps"])
 	var moa := float(result["group_moa"])
-	var recoil := float(result["recoil_velocity_fps"])
+	var mass: float = state["mass"]
 
+	if spec.has("group_moa_max"):
+		var limit := float(spec["group_moa_max"])
+		checks.append(_check_item("精度", moa, "MOA", "≤ %.1f" % limit, moa <= limit))
+	if spec.has("mass_g_max"):
+		var limit := float(spec["mass_g_max"])
+		checks.append(_check_item("全重", mass, "g", "≤ %.0f" % limit, mass <= limit))
+	if spec.has("velocity_fps_min") and spec.has("velocity_fps_max"):
+		var low := float(spec["velocity_fps_min"])
+		var high := float(spec["velocity_fps_max"])
+		var ok := velocity >= low and velocity <= high
+		checks.append(_check_item("初速", velocity, "fps", "%.0f–%.0f" % [low, high], ok))
+	elif spec.has("velocity_fps_min"):
+		var low := float(spec["velocity_fps_min"])
+		checks.append(_check_item("初速", velocity, "fps", "≥ %.0f" % low, velocity >= low))
+	elif spec.has("velocity_fps_max"):
+		var high := float(spec["velocity_fps_max"])
+		checks.append(_check_item("初速", velocity, "fps", "≤ %.0f" % high, velocity <= high))
+
+	return checks
+
+
+func _check_item(label: String, actual: float, unit: String, limit: String, ok: bool) -> Dictionary:
+	return {"label": label, "actual": actual, "unit": unit, "limit": limit, "pass": ok}
+
+
+func _order_block() -> String:
 	var lines: Array[String] = []
-	lines.append("[color=#c9a227]9mm 击针手枪[/color]")
-	lines.append("进度   [b]%d / %d[/b]" % [_current_index, _slots.size()])
-	if _current_index < _slots.size():
-		lines.append("下一步 [b]%s[/b]" % str(_slots[_current_index].label))
-	else:
-		lines.append("[color=#7fbf7f]装配完成[/color]")
-	lines.append("[color=#5a5a5a]──────────────[/color]")
-	lines.append("初速   [b]%.0f[/b] fps" % velocity)
-	lines.append("精度   [b]%.2f[/b] MOA" % moa)
-	lines.append("全重   [b]%.0f[/b] g" % mass)
-	lines.append("后坐   [b]%.2f[/b] fps" % recoil)
+	var customer := str(_order.get("customer", "客户"))
+	var faction := str(_order.get("faction", ""))
+	lines.append("[color=#c9a227]订单 · %s[/color]" % customer)
+	if not faction.is_empty():
+		lines.append("[color=#6a6a6a]%s[/color]" % faction)
 
-	_readout.text = "\n".join(lines)
+	for item in _evaluate():
+		var mark := "[color=#7fbf7f]✓[/color]" if item["pass"] else "[color=#ff8866]✗[/color]"
+		var value := float(item["actual"])
+		var shown := "%.2f" % value if str(item["unit"]) == "MOA" else "%.0f" % value
+		lines.append("  %s %s [b]%s[/b] %s   %s" % [
+			mark, str(item["label"]), shown, str(item["unit"]), str(item["limit"]),
+		])
+	return "\n".join(lines)
+
+
+## 订单数据
+func _load_order() -> Dictionary:
+	const PATH := "res://data/orders/pistol_001.json"
+	if not FileAccess.file_exists(PATH):
+		return {}
+	var parsed = JSON.parse_string(FileAccess.get_file_as_string(PATH))
+	return parsed if parsed is Dictionary else {}
+
+
+## 按下 T：交付验收
+func _deliver() -> void:
+	if not _complete or _delivered:
+		return
+	_delivered = true
+
+	var passed := true
+	for item in _evaluate():
+		if not item["pass"]:
+			passed = false
+
+	if passed:
+		_set_message("交付通过 —— 获得 %d 信用点" % int(_order.get("reward", 0)))
+	else:
+		_set_message("交付被拒 —— 有不达标的项，见右侧")
+	_refresh_readout()
+
+
+## 测试专用：一次性装完剩余零件（仅夹具模式下可用的调试快捷键 P）
+func _debug_autofill() -> void:
+	if _complete:
+		return
+	for i in range(_current_index, _slots.size()):
+		var slot: Dictionary = _slots[i]
+		var part: Node3D = _parts_by_slot[slot.id]
+		part.collision_layer = 0
+		part.reparent(_gun_root, true)
+		var display: Vector3 = part.get_meta("display_size")
+		var slot_size: Vector3 = slot.size
+		var target_scale: Vector3 = (slot_size * TEMPLATE_SCALE) / display
+		var local := Transform3D(Basis.IDENTITY.scaled(target_scale), slot.pos * TEMPLATE_SCALE)
+		part.global_transform = _gun_root.global_transform * local
+		_ghost_nodes[i].visible = false
+	_current_index = _slots.size()
+	_complete = true
+	_hovered = null
+	_refresh_all()
 
 
 func _refresh_message() -> void:
@@ -951,8 +1071,8 @@ func _build_hud() -> void:
 	layer.add_child(hint)
 
 	var panel := PanelContainer.new()
-	panel.position = Vector2(744, 58)
-	panel.custom_minimum_size = Vector2(196, 0)
+	panel.position = Vector2(700, 58)
+	panel.custom_minimum_size = Vector2(246, 0)
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.07, 0.07, 0.08, 0.85)
