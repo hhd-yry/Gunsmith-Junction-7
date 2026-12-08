@@ -10,9 +10,9 @@ extends Node3D
 ##
 ## 本文件只负责表现与交互。物理计算在 sim/ballistics.gd。
 
-const TEMPLATE_SCALE := 3.0
+const TEMPLATE_SCALE := 2.2
 const TEMPLATE_DISTANCE := 1.55
-const TEMPLATE_LIFT := 0.20
+const TEMPLATE_LIFT := 0.34
 const PLACE_TIME := 0.28
 const BENCH_TOP_Y := 0.95
 const HIGHLIGHT_COLOR := Color(1.0, 0.78, 0.32)
@@ -22,8 +22,8 @@ const GUN_INSPECT_TIME := 0.25
 const GUN_ROTATE_SENSITIVITY := 0.007
 const HELD_DISTANCE := 1.05
 const SLOT_SNAP_PIXELS := 110.0
-const PART_FOCUS_DISTANCE := 0.70
-const PART_FOCUS_SIZE := 0.34
+const PART_FOCUS_DISTANCE := 0.80
+const PART_FOCUS_SIZE := 0.15
 const PART_ROTATE_SENSITIVITY := 0.007
 const FOCUS_TIME := 0.22
 const PICK_FALLBACK_PIXELS := 38.0
@@ -57,6 +57,8 @@ var _focus_part: Node3D = null
 var _pressed := false
 var _press_moved := false
 var _held_part: Node3D = null
+## 仅用于自动化测试：设置后覆盖真实鼠标位置，方便脚本驱动交互
+var _debug_mouse = null
 var _slots: Array = []
 var _ghost_nodes: Array[MeshInstance3D] = []
 var _ghost_materials: Array[StandardMaterial3D] = []
@@ -274,7 +276,7 @@ func _grab_part(part: Node3D) -> void:
 
 
 func _held_world_position() -> Vector3:
-	var mouse := get_viewport().get_mouse_position()
+	var mouse := _mouse_position()
 	var origin := _camera.project_ray_origin(mouse)
 	var normal := _camera.project_ray_normal(mouse)
 	return origin + normal * HELD_DISTANCE
@@ -298,7 +300,7 @@ func _try_install(part: Node3D) -> void:
 
 ## 鼠标离哪个未装槽位最近（屏幕空间）；超出吸附距离返回 -1
 func _nearest_slot_index() -> int:
-	var mouse := get_viewport().get_mouse_position()
+	var mouse := _mouse_position()
 	var best := -1
 	var best_distance := SLOT_SNAP_PIXELS
 	for i in _slots.size():
@@ -471,10 +473,17 @@ func _raycast_part() -> Node3D:
 	return _raycast_layer(2)
 
 
+## 鼠标位置：测试夹具可以覆盖它，从而用脚本驱动交互
+func _mouse_position() -> Vector2:
+	if _debug_mouse != null:
+		return _debug_mouse
+	return get_viewport().get_mouse_position()
+
+
 func _raycast_layer(mask: int) -> Node3D:
 	if _camera == null:
 		return null
-	var mouse := get_viewport().get_mouse_position()
+	var mouse := _mouse_position()
 	var from := _camera.project_ray_origin(mouse)
 	var to := from + _camera.project_ray_normal(mouse) * 8.0
 	var query := PhysicsRayQueryParameters3D.create(from, to, mask)
@@ -489,7 +498,7 @@ func _raycast_layer(mask: int) -> Node3D:
 func _pick_near_mouse() -> Node3D:
 	if _camera == null:
 		return null
-	var mouse := get_viewport().get_mouse_position()
+	var mouse := _mouse_position()
 	var best: Node3D = null
 	var best_distance := PICK_FALLBACK_PIXELS
 	for id in _parts_by_slot:
@@ -602,11 +611,11 @@ func _refresh_all() -> void:
 	for i in _ghost_nodes.size():
 		var material := _ghost_materials[i]
 		if i < _current_index:
-			material.albedo_color = Color(0.40, 0.80, 0.45, 0.05)
+			material.albedo_color = Color(0.35, 0.85, 0.50, 0.05)
 		elif i == _current_index:
-			material.albedo_color = Color(0.65, 0.85, 1.0, 0.30)
+			material.albedo_color = Color(0.35, 0.95, 1.0, 0.42)
 		else:
-			material.albedo_color = Color(0.55, 0.72, 0.95, 0.08)
+			material.albedo_color = Color(0.35, 0.75, 0.95, 0.08)
 	_refresh_readout()
 	_refresh_message()
 
@@ -745,9 +754,10 @@ func _build_environment() -> void:
 	env.background_mode = Environment.BG_COLOR
 	env.background_color = Color(0.10, 0.10, 0.11)
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.62, 0.60, 0.56)
-	env.ambient_light_energy = 1.15
+	env.ambient_light_color = Color(0.42, 0.41, 0.40)
+	env.ambient_light_energy = 0.65
 	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	env.tonemap_exposure = 0.9
 
 	var world_env := WorldEnvironment.new()
 	world_env.name = "WorldEnvironment"
@@ -764,54 +774,54 @@ func _build_room() -> void:
 
 
 func _build_workbench() -> void:
-	var bench_pos := Vector3(0.0, 0.0, -2.6)
+	var bench_pos := Vector3(0.0, 0.0, -2.50)
 
-	_add_box(bench_pos + Vector3(0.0, 0.9, 0.0), Vector3(3.0, 0.1, 1.2), Color(0.46, 0.37, 0.27))
+	_add_box(bench_pos + Vector3(0.0, 0.9, 0.0), Vector3(1.9, 0.1, 0.95), Color(0.36, 0.29, 0.21))
 	for offset in [
-		Vector3(-1.4, 0.45, -0.5),
-		Vector3(1.4, 0.45, -0.5),
-		Vector3(-1.4, 0.45, 0.5),
-		Vector3(1.4, 0.45, 0.5),
+		Vector3(-0.82, 0.45, -0.38),
+		Vector3(0.82, 0.45, -0.38),
+		Vector3(-0.82, 0.45, 0.38),
+		Vector3(0.82, 0.45, 0.38),
 	]:
-		_add_box(bench_pos + offset, Vector3(0.09, 0.9, 0.09), Color(0.22, 0.21, 0.19))
+		_add_box(bench_pos + offset, Vector3(0.08, 0.9, 0.08), Color(0.17, 0.16, 0.15))
 
-	_add_box(Vector3(0.0, 1.65, -3.72), Vector3(3.0, 1.1, 0.06), Color(0.30, 0.28, 0.25))
+	_add_box(Vector3(0.0, 1.55, -3.10), Vector3(1.9, 0.9, 0.06), Color(0.24, 0.22, 0.20))
 
 
 func _build_lights() -> void:
 	var key := DirectionalLight3D.new()
 	key.name = "KeyLight"
 	key.rotation_degrees = Vector3(-62.0, -35.0, 0.0)
-	key.light_energy = 1.7
+	key.light_energy = 1.05
 	key.shadow_enabled = true
 	add_child(key)
 
 	var bench_lamp := OmniLight3D.new()
 	bench_lamp.name = "BenchLamp"
-	bench_lamp.position = Vector3(0.0, 2.45, -2.45)
-	bench_lamp.light_energy = 3.4
+	bench_lamp.position = Vector3(0.0, 2.20, -2.35)
+	bench_lamp.light_energy = 2.1
 	bench_lamp.light_color = Color(1.0, 0.94, 0.84)
-	bench_lamp.omni_range = 7.5
+	bench_lamp.omni_range = 3.6
 	bench_lamp.shadow_enabled = true
 	add_child(bench_lamp)
 
 	var fill := OmniLight3D.new()
 	fill.name = "FillLight"
-	fill.position = Vector3(0.0, 1.9, -0.8)
-	fill.light_energy = 1.6
-	fill.light_color = Color(0.85, 0.88, 1.0)
-	fill.omni_range = 6.0
+	fill.position = Vector3(0.0, 1.80, -0.90)
+	fill.light_energy = 0.8
+	fill.light_color = Color(0.80, 0.85, 1.0)
+	fill.omni_range = 3.2
 	add_child(fill)
 
 
 func _build_camera() -> void:
 	_camera = Camera3D.new()
 	_camera.name = "WorkbenchCamera"
-	_camera.position = Vector3(0.0, 2.60, -1.60)
-	_camera.fov = 55.0
+	_camera.position = Vector3(0.0, 2.30, -1.35)
+	_camera.fov = 48.0
 	_camera.near = 0.05
 	add_child(_camera)
-	_camera.look_at(Vector3(0.0, 0.95, -2.55), Vector3.UP)
+	_camera.look_at(Vector3(0.0, 0.92, -2.50), Vector3.UP)
 
 
 func _build_template() -> void:
@@ -874,9 +884,9 @@ func _build_template() -> void:
 func _build_bench_parts() -> void:
 	# 3 × 3 摆在台面上
 	var positions := [
-		Vector3(-0.85, 0.0, -2.20), Vector3(0.0, 0.0, -2.20), Vector3(0.85, 0.0, -2.20),
-		Vector3(-0.85, 0.0, -2.60), Vector3(0.0, 0.0, -2.60), Vector3(0.85, 0.0, -2.60),
-		Vector3(-0.85, 0.0, -3.00), Vector3(0.0, 0.0, -3.00), Vector3(0.85, 0.0, -3.00),
+		Vector3(-0.55, 0.0, -2.20), Vector3(0.0, 0.0, -2.20), Vector3(0.55, 0.0, -2.20),
+		Vector3(-0.55, 0.0, -2.50), Vector3(0.0, 0.0, -2.50), Vector3(0.55, 0.0, -2.50),
+		Vector3(-0.55, 0.0, -2.80), Vector3(0.0, 0.0, -2.80), Vector3(0.55, 0.0, -2.80),
 	]
 
 	for i in _slots.size():
@@ -892,15 +902,15 @@ func _build_hud() -> void:
 	add_child(layer)
 
 	var hint := Label.new()
-	hint.text = "悬停查看 · F 检视/放下 · 拖零件到框架装入 · 框架检视中右键拆卸 · F11 全屏"
-	hint.position = Vector2(24, 20)
+	hint.text = "悬停查看 · F 检视/放下 · 拖零件到框架装入 · 右键拆卸 · F11 全屏"
+	hint.position = Vector2(22, 14)
 	hint.add_theme_color_override("font_color", Color(0.88, 0.84, 0.76))
-	hint.add_theme_font_size_override("font_size", 14)
+	hint.add_theme_font_size_override("font_size", 12)
 	layer.add_child(hint)
 
 	var panel := PanelContainer.new()
-	panel.position = Vector2(686, 52)
-	panel.custom_minimum_size = Vector2(250, 0)
+	panel.position = Vector2(744, 58)
+	panel.custom_minimum_size = Vector2(196, 0)
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.07, 0.07, 0.08, 0.85)
 	style.border_color = Color(0.35, 0.31, 0.24)
@@ -913,7 +923,7 @@ func _build_hud() -> void:
 	_readout.bbcode_enabled = true
 	_readout.fit_content = true
 	_readout.scroll_active = false
-	_readout.add_theme_font_size_override("normal_font_size", 15)
+	_readout.add_theme_font_size_override("normal_font_size", 13)
 	_readout.add_theme_color_override("default_color", Color(0.85, 0.83, 0.78))
 	panel.add_child(_readout)
 
@@ -949,15 +959,15 @@ func _slot_local_transform(slot: Dictionary) -> Transform3D:
 	return Transform3D(Basis(), slot.pos * TEMPLATE_SCALE)
 
 
-## 台面上的展示尺寸：整体放大 2.4 倍，最大边夹在 0.12–0.22 米之间。
-## 下限保证小零件（扳机组、抽壳钩）也点得到。
+## 台面上的展示尺寸：整体放大 2.4 倍，最大边夹在 0.16–0.28 米之间。
+## 下限保证小零件（扳机组、抽壳钩）也看得清、点得到。
 func _display_size(real: Vector3) -> Vector3:
-	var scaled := real * 2.4
+	var scaled := real * 2.6
 	var largest := maxf(scaled.x, maxf(scaled.y, scaled.z))
-	if largest > 0.22:
-		scaled *= 0.22 / largest
-	elif largest < 0.12:
-		scaled *= 0.12 / maxf(largest, 0.001)
+	if largest > 0.28:
+		scaled *= 0.28 / largest
+	elif largest < 0.16:
+		scaled *= 0.16 / maxf(largest, 0.001)
 	return scaled
 
 

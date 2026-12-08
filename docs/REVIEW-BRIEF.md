@@ -34,6 +34,19 @@ godot --headless --path game --script res://tests/run_tests.gd
 godot --headless --path game --quit-after 90
 ```
 
+### 自动化截图（验证画面与交互）
+
+```bash
+godot --path game res://tests/capture_runner.tscn
+```
+
+会**弹出一个 960×540 窗口几秒**，用脚本驱动一段固定交互序列
+（悬停 → F 检视 → 拖拽装入 → 整枪检视），把每一步截图到仓库根目录 `shots/`
+（已 gitignore）。这是没有人工试玩时唯一能验证画面布局与交互是否生效的手段。
+
+> `main.gd` 里的 `_debug_mouse` 就是给这个夹具用的：设置后覆盖真实鼠标位置，
+> 从而能在不移动系统光标的情况下驱动射线拾取。生产逻辑不受影响。
+
 ---
 
 ## 2. 项目结构
