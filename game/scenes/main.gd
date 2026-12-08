@@ -26,7 +26,7 @@ const PART_FOCUS_DISTANCE := 0.80
 const PART_FOCUS_SIZE := 0.15
 const PART_ROTATE_SENSITIVITY := 0.007
 const FOCUS_TIME := 0.22
-const PICK_FALLBACK_PIXELS := 38.0
+const PICK_FALLBACK_PIXELS := 16.0
 
 enum Mode { IDLE, PART_FOCUS, FRAME_FOCUS }
 
@@ -59,6 +59,7 @@ var _press_moved := false
 var _held_part: Node3D = null
 ## 仅用于自动化测试：设置后覆盖真实鼠标位置，方便脚本驱动交互
 var _debug_mouse = null
+var _pick_marker: MeshInstance3D = null
 var _slots: Array = []
 var _ghost_nodes: Array[MeshInstance3D] = []
 var _ghost_materials: Array[StandardMaterial3D] = []
@@ -81,6 +82,7 @@ func _ready() -> void:
 	_build_workbench()
 	_build_lights()
 	_build_camera()
+	_build_pick_marker()
 	_build_template()
 	_build_bench_parts()
 	_build_hud()
@@ -147,6 +149,10 @@ func _pistol_slots() -> Array:
 # ── 交互 ───────────────────────────────────────────────────
 
 func _physics_process(_delta: float) -> void:
+	# 测试模式：在台面上画出鼠标指向的位置，用来核对拾取有没有偏差
+	if _debug_mouse != null:
+		_update_pick_marker()
+
 	# 拖拽中的零件跟着鼠标走
 	if _held_part != null:
 		_held_part.global_position = _held_world_position()
@@ -480,6 +486,41 @@ func _mouse_position() -> Vector2:
 	return get_viewport().get_mouse_position()
 
 
+## 测试用的红色小球：标出鼠标射线落在台面上的位置。
+## 截图时如果小球没有落在被高亮的零件中心，就说明拾取有偏差。
+func _build_pick_marker() -> void:
+	var sphere := SphereMesh.new()
+	sphere.radius = 0.020
+	sphere.height = 0.040
+	var material := StandardMaterial3D.new()
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	material.albedo_color = Color(1.0, 0.15, 0.15)
+	material.no_depth_test = true
+	sphere.material = material
+
+	_pick_marker = MeshInstance3D.new()
+	_pick_marker.name = "PickMarker"
+	_pick_marker.mesh = sphere
+	_pick_marker.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_pick_marker.visible = false
+	add_child(_pick_marker)
+
+
+func _update_pick_marker() -> void:
+	if _pick_marker == null or _camera == null:
+		return
+	var mouse := _mouse_position()
+	var from := _camera.project_ray_origin(mouse)
+	var to := from + _camera.project_ray_normal(mouse) * 8.0
+	var query := PhysicsRayQueryParameters3D.create(from, to, 0xFFFFFFFF)
+	var result := get_world_3d().direct_space_state.intersect_ray(query)
+	if result.is_empty():
+		_pick_marker.visible = false
+		return
+	_pick_marker.visible = true
+	_pick_marker.global_position = result["position"]
+
+
 func _raycast_layer(mask: int) -> Node3D:
 	if _camera == null:
 		return null
@@ -717,7 +758,7 @@ func _refresh_hover_tip() -> void:
 
 	var screen := _camera.unproject_position(anchor)
 	var viewport_size := get_viewport().get_visible_rect().size
-	var pos := screen + Vector2(0.0, -44.0)
+	var pos := screen + Vector2(0.0, -72.0)
 	pos.x = clampf(pos.x - _info_panel.size.x * 0.5, 8.0, viewport_size.x - _info_panel.size.x - 8.0)
 	pos.y = clampf(pos.y, 8.0, viewport_size.y - _info_panel.size.y - 8.0)
 	_info_panel.position = pos
@@ -904,6 +945,7 @@ func _build_hud() -> void:
 	var hint := Label.new()
 	hint.text = "悬停查看 · F 检视/放下 · 拖零件到框架装入 · 右键拆卸 · F11 全屏"
 	hint.position = Vector2(22, 14)
+	hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hint.add_theme_color_override("font_color", Color(0.88, 0.84, 0.76))
 	hint.add_theme_font_size_override("font_size", 12)
 	layer.add_child(hint)
@@ -911,6 +953,7 @@ func _build_hud() -> void:
 	var panel := PanelContainer.new()
 	panel.position = Vector2(744, 58)
 	panel.custom_minimum_size = Vector2(196, 0)
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.07, 0.07, 0.08, 0.85)
 	style.border_color = Color(0.35, 0.31, 0.24)
@@ -923,12 +966,14 @@ func _build_hud() -> void:
 	_readout.bbcode_enabled = true
 	_readout.fit_content = true
 	_readout.scroll_active = false
+	_readout.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_readout.add_theme_font_size_override("normal_font_size", 13)
 	_readout.add_theme_color_override("default_color", Color(0.85, 0.83, 0.78))
 	panel.add_child(_readout)
 
 	_message = Label.new()
 	_message.position = Vector2(24, 500)
+	_message.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_message.add_theme_color_override("font_color", Color(1.0, 0.55, 0.35))
 	_message.add_theme_font_size_override("font_size", 15)
 	layer.add_child(_message)
@@ -936,6 +981,7 @@ func _build_hud() -> void:
 	_info_panel = PanelContainer.new()
 	_info_panel.visible = false
 	_info_panel.custom_minimum_size = Vector2(110, 0)
+	_info_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var info_style := StyleBoxFlat.new()
 	info_style.bg_color = Color(0.06, 0.06, 0.07, 0.94)
 	info_style.border_color = Color(0.55, 0.45, 0.25)
@@ -948,6 +994,7 @@ func _build_hud() -> void:
 	_info_label.bbcode_enabled = true
 	_info_label.fit_content = true
 	_info_label.scroll_active = false
+	_info_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_info_label.add_theme_font_size_override("normal_font_size", 13)
 	_info_label.add_theme_color_override("default_color", Color(0.92, 0.90, 0.84))
 	_info_panel.add_child(_info_label)
@@ -991,7 +1038,7 @@ func _spawn_part(slot: Dictionary, position: Vector3, display: Vector3) -> Stati
 
 	var collision := CollisionShape3D.new()
 	var shape := BoxShape3D.new()
-	shape.size = display * 1.25
+	shape.size = display
 	collision.shape = shape
 	body.add_child(collision)
 
