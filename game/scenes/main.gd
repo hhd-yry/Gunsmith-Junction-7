@@ -26,6 +26,7 @@ const PART_FOCUS_DISTANCE := 0.70
 const PART_FOCUS_SIZE := 0.34
 const PART_ROTATE_SENSITIVITY := 0.007
 const FOCUS_TIME := 0.22
+const PICK_FALLBACK_PIXELS := 38.0
 
 enum Mode { IDLE, PART_FOCUS, FRAME_FOCUS }
 
@@ -152,7 +153,7 @@ func _physics_process(_delta: float) -> void:
 	if _mode != Mode.IDLE:
 		return
 
-	var hit := _raycast_part()
+	var hit := _pick_anything()
 	if hit != _hovered:
 		_set_highlight(_hovered, false)
 		_hovered = hit
@@ -190,8 +191,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			# 检视中或手上有零件时，左键只用来拖动旋转
 			if _mode != Mode.IDLE or _held_part != null:
 				return
-			var target := _raycast_part()
-			if target != null and target != _gun_body:
+			var target := _pick_part()
+			if target != null:
 				_grab_part(target)
 		else:
 			_on_left_release()
@@ -248,8 +249,10 @@ func _toggle_focus() -> void:
 	var target := _raycast_part()
 	if target == _gun_body:
 		_enter_frame_focus()
-	elif target != null:
-		_enter_part_focus(target)
+		return
+	var part := _pick_part()
+	if part != null:
+		_enter_part_focus(part)
 
 
 func _on_left_release() -> void:
@@ -479,6 +482,44 @@ func _raycast_layer(mask: int) -> Node3D:
 	if result.is_empty():
 		return null
 	return result.get("collider") as Node3D
+
+
+## 屏幕空间容错拾取：射线没打中时，取鼠标最近的台面零件。
+## 小零件（扳机组、抽壳钩）在屏幕上只有十几像素，靠这个才点得稳。
+func _pick_near_mouse() -> Node3D:
+	if _camera == null:
+		return null
+	var mouse := get_viewport().get_mouse_position()
+	var best: Node3D = null
+	var best_distance := PICK_FALLBACK_PIXELS
+	for id in _parts_by_slot:
+		var part: Node3D = _parts_by_slot[id]
+		if part == null or not is_instance_valid(part):
+			continue
+		if part.collision_layer != 1:
+			continue
+		var screen := _camera.unproject_position(part.global_position)
+		var distance := screen.distance_to(mouse)
+		if distance < best_distance:
+			best_distance = distance
+			best = part
+	return best
+
+
+## 只拾取台面零件（不含整枪框架）
+func _pick_part() -> Node3D:
+	var hit := _raycast_part()
+	if hit != null and hit != _gun_body:
+		return hit
+	return _pick_near_mouse()
+
+
+## 拾取鼠标指向的任何可交互对象
+func _pick_anything() -> Node3D:
+	var hit := _raycast_part()
+	if hit != null:
+		return hit
+	return _pick_near_mouse()
 
 
 func _set_highlight(node: Node3D, enabled: bool) -> void:
@@ -908,15 +949,15 @@ func _slot_local_transform(slot: Dictionary) -> Transform3D:
 	return Transform3D(Basis(), slot.pos * TEMPLATE_SCALE)
 
 
-## 台面上的展示尺寸：整体放大 2.4 倍，并夹在 0.06–0.20 米之间。
-## 保持真实比例——枪管就是长条，弹匣就是方块。
+## 台面上的展示尺寸：整体放大 2.4 倍，最大边夹在 0.12–0.22 米之间。
+## 下限保证小零件（扳机组、抽壳钩）也点得到。
 func _display_size(real: Vector3) -> Vector3:
 	var scaled := real * 2.4
 	var largest := maxf(scaled.x, maxf(scaled.y, scaled.z))
-	if largest > 0.20:
-		scaled *= 0.20 / largest
-	elif largest < 0.06:
-		scaled *= 0.06 / maxf(largest, 0.001)
+	if largest > 0.22:
+		scaled *= 0.22 / largest
+	elif largest < 0.12:
+		scaled *= 0.12 / maxf(largest, 0.001)
 	return scaled
 
 
@@ -940,7 +981,7 @@ func _spawn_part(slot: Dictionary, position: Vector3, display: Vector3) -> Stati
 
 	var collision := CollisionShape3D.new()
 	var shape := BoxShape3D.new()
-	shape.size = display
+	shape.size = display * 1.25
 	collision.shape = shape
 	body.add_child(collision)
 
