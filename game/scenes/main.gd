@@ -50,6 +50,7 @@ var _pressed := false
 var _press_moved := false
 var _press_target: Node3D = null
 var _held_part: Node3D = null
+var _just_grabbed := false
 var _slots: Array = []
 var _ghost_nodes: Array[MeshInstance3D] = []
 var _ghost_materials: Array[StandardMaterial3D] = []
@@ -203,6 +204,7 @@ func _cancel_action() -> void:
 	elif _held_part != null:
 		var part := _held_part
 		_held_part = null
+		_just_grabbed = false
 		_return_part(part)
 		_set_message("")
 	else:
@@ -214,8 +216,14 @@ func _on_left_release() -> void:
 		return
 	_pressed = false
 
-	# 手上拿着零件：松手就是"放下"，落在正确槽位就装入
+	# 手上拿着零件
 	if _held_part != null:
+		# 原地点击（按下没动过）= 拿起并保持在手上
+		if _just_grabbed and not _press_moved:
+			_just_grabbed = false
+			_set_message("已拿起  ·  再点一次放下  ·  或拖到框架上装入  ·  右键放回")
+			return
+		_just_grabbed = false
 		_try_install(_held_part)
 		return
 
@@ -228,6 +236,7 @@ func _on_left_release() -> void:
 
 func _grab_part(part: Node3D) -> void:
 	_held_part = part
+	_just_grabbed = true
 	part.collision_layer = 0
 	_set_highlight(part, true)
 	_show_info(part)
@@ -245,6 +254,7 @@ func _held_world_position() -> Vector3:
 func _try_install(part: Node3D) -> void:
 	var index := _nearest_slot_index()
 	_held_part = null
+	_just_grabbed = false
 	_set_highlight(part, false)
 	_set_message("")
 
@@ -733,7 +743,7 @@ func _build_hud() -> void:
 	add_child(layer)
 
 	var hint := Label.new()
-	hint.text = "左键按住方块 → 拖到框架上松手装入  ·  点框架拿起检视  ·  右键：拆下 / 放下  ·  F11 全屏"
+	hint.text = "点方块拿起 · 拖到框架上松手装入 · 点框架检视整枪 · 右键拆下 / 放回 · F11 全屏"
 	hint.position = Vector2(24, 20)
 	hint.add_theme_color_override("font_color", Color(0.88, 0.84, 0.76))
 	hint.add_theme_font_size_override("font_size", 14)
