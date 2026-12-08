@@ -160,17 +160,21 @@ func _unhandled_input(event: InputEvent) -> void:
 
 	if event is InputEventMouseButton:
 		var button := event as InputEventMouseButton
-		if not button.pressed:
-			return
 		if button.button_index == MOUSE_BUTTON_RIGHT:
-			if _inspecting:
-				_exit_inspect()
-			else:
-				_undo()
-		elif button.button_index == MOUSE_BUTTON_LEFT:
+			if button.pressed:
+				if _inspecting:
+					_exit_inspect()
+				else:
+					_undo()
+			return
+		if button.button_index != MOUSE_BUTTON_LEFT:
+			return
+		if button.pressed:
 			_pressed = true
 			_press_moved = false
 			_press_target = _raycast_part()
+		else:
+			_on_left_release()
 		return
 
 	if event is InputEventMouseMotion:
@@ -291,12 +295,21 @@ func _clear_reject(material: StandardMaterial3D) -> void:
 
 
 func _raycast_part() -> Node3D:
+	# 先找台面零件（第 1 层），再找框架碰撞盒（第 2 层）。
+	# 这样框架挡在前面时，台面零件依然点得到。
+	var bench := _raycast_layer(1)
+	if bench != null:
+		return bench
+	return _raycast_layer(2)
+
+
+func _raycast_layer(mask: int) -> Node3D:
 	if _camera == null:
 		return null
 	var mouse := get_viewport().get_mouse_position()
 	var from := _camera.project_ray_origin(mouse)
 	var to := from + _camera.project_ray_normal(mouse) * 8.0
-	var query := PhysicsRayQueryParameters3D.create(from, to)
+	var query := PhysicsRayQueryParameters3D.create(from, to, mask)
 	var result := get_world_3d().direct_space_state.intersect_ray(query)
 	if result.is_empty():
 		return null
@@ -618,6 +631,8 @@ func _build_template() -> void:
 	# 整个框架一个碰撞盒：点它可以把整把枪拿起来检视
 	_gun_body = StaticBody3D.new()
 	_gun_body.name = "GunBody"
+	_gun_body.collision_layer = 2
+	_gun_body.collision_mask = 0
 	var collision := CollisionShape3D.new()
 	var shape := BoxShape3D.new()
 	shape.size = (max_bound - min_bound) + Vector3(0.06, 0.06, 0.06)
