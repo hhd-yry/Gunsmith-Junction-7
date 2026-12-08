@@ -2,9 +2,13 @@
 ; Gunsmith Junction-7
 ;
 ; 渲染风格：写实像素风（Realistic Pixel）
-;   - 内部分辨率 960x540，整数倍放大到窗口
-;   - 关闭抗锯齿，贴图最近邻采样
-;   - 改风格只需改 viewport_width / viewport_height
+;   - 内部分辨率 960x540
+;   - 窗口默认也是 960x540（1:1，像素不会被缩放糊掉）
+;   - 拉伸时整数倍放大，不会出现半像素
+;   - 按 F11 可切换全屏
+;
+; 注意：本机屏幕是 1280x720，可用高度只有 672，
+;       窗口高度不要超过 640，否则会被任务栏挡住。
 
 config_version=5
 
@@ -19,8 +23,8 @@ config/icon="res://icon.svg"
 
 window/size/viewport_width=960
 window/size/viewport_height=540
-window/size/window_width_override=1920
-window/size/window_height_override=1080
+window/size/window_width_override=960
+window/size/window_height_override=540
 window/stretch/mode="viewport"
 window/stretch/scale_mode="integer"
 

@@ -48,6 +48,11 @@ func _physics_process(_delta: float) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey:
+		var key := event as InputEventKey
+		if key.pressed and not key.echo and key.keycode == KEY_F11:
+			_toggle_fullscreen()
+			return
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		if event.pressed:
 			_try_pick()
@@ -56,6 +61,14 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event is InputEventMouseMotion and _dragging and _held != null:
 		var motion := event as InputEventMouseMotion
 		_spin(motion.relative)
+
+
+func _toggle_fullscreen() -> void:
+	var mode := DisplayServer.window_get_mode()
+	if mode == DisplayServer.WINDOW_MODE_FULLSCREEN:
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
+	else:
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
 
 
 func _try_pick() -> void:
@@ -223,7 +236,7 @@ func _build_hud() -> void:
 	add_child(layer)
 
 	var hint := Label.new()
-	hint.text = "左键按住零件拖动旋转  ·  松开归位"
+	hint.text = "左键按住零件拖动旋转  ·  松开归位  ·  F11 全屏"
 	hint.position = Vector2(24, 22)
 	hint.add_theme_color_override("font_color", Color(0.88, 0.84, 0.76))
 	hint.add_theme_font_size_override("font_size", 16)
