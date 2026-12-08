@@ -49,61 +49,51 @@ static func solve(gun: Dictionary, balance: Dictionary) -> Dictionary:
 	var prec: Dictionary = balance.get("precision", {})
 	var ammo: Dictionary = balance.get("ammo", {})
 
-	# 自动方式：gas（导气） / blowback（自由枪机） / recoil（管退）
-	var action := str(gun.get("action", "gas"))
-
 	# ── 初速 ──────────────────────────────────────────────
-	# 枪与弹药可以覆盖全局默认值：手枪弹的初速基线远低于步枪弹
 	var barrel_mm := float(gun.get("barrel_length_mm", 406.0))
-	var saturation_mm := float(gun.get("velocity_saturation_mm", ball.get("velocity_saturation_mm", 620.0)))
+	var saturation_mm := float(ball.get("velocity_saturation_mm", 620.0))
 	var saturation_factor := float(ball.get("velocity_saturation_factor", 0.15))
 	var effective_mm := (
 		minf(barrel_mm, saturation_mm)
 		+ maxf(0.0, barrel_mm - saturation_mm) * saturation_factor
 	)
 	var velocity := (
-		float(gun.get("velocity_base_fps", ball.get("velocity_base_fps", 2200.0)))
-		+ float(gun.get("velocity_gain_per_mm", ball.get("velocity_gain_per_mm", 1.35))) * effective_mm
+		float(ball.get("velocity_base_fps", 2200.0))
+		+ float(ball.get("velocity_gain_per_mm", 1.35)) * effective_mm
 	)
 
 	# ── 导气与循环 ────────────────────────────────────────
+	var reference_port := float(gas.get("gas_port_reference_mm", 178.0))
+	var port_mm := _resolve_gas_port(gun, reference_port)
+	# 导气孔越靠近弹膛，弹头经过时压力越高 → 气量越大
+	var pressure_ratio := clampf(reference_port / maxf(port_mm, 40.0), 0.30, 2.50)
+	var suppressor_bonus := (
+		float(gas.get("suppressor_gas_bonus", 0.35))
+		if bool(gun.get("suppressor", false))
+		else 0.0
+	)
+	var gas_index := pressure_ratio * (1.0 + suppressor_bonus)
+
+	var reference_buffer := float(gas.get("buffer_mass_reference_g", 95.0))
+	var buffer_mass := float(gun.get("buffer_mass_g", reference_buffer))
+	var cycle_index := gas_index / maxf(buffer_mass / reference_buffer, 0.05)
+
+	# ── 抛壳时钟 ──────────────────────────────────────────
+	# 过气 → 抛壳靠前（1–2 点）；欠气 → 抛壳靠后（5–6 点）；3 点为理想
 	var clock_center := float(gas.get("ejection_clock_center", 3.0))
 	var clock_unit := float(gas.get("ejection_clock_per_cycle_unit", 4.0))
-	var gas_index := 0.0
-	var cycle_index := 1.0
-	var ejection_clock := clock_center
-
-	if action == "gas":
-		var reference_port := float(gas.get("gas_port_reference_mm", 178.0))
-		var port_mm := _resolve_gas_port(gun, reference_port)
-		# 导气孔越靠近弹膛，弹头经过时压力越高 → 气量越大
-		var pressure_ratio := clampf(reference_port / maxf(port_mm, 40.0), 0.30, 2.50)
-		var suppressor_bonus := (
-			float(gas.get("suppressor_gas_bonus", 0.35))
-			if bool(gun.get("suppressor", false))
-			else 0.0
-		)
-		gas_index = pressure_ratio * (1.0 + suppressor_bonus)
-
-		var reference_buffer := float(gas.get("buffer_mass_reference_g", 95.0))
-		var buffer_mass := float(gun.get("buffer_mass_g", reference_buffer))
-		cycle_index = gas_index / maxf(buffer_mass / reference_buffer, 0.05)
-
-		# 过气 → 抛壳靠前（1–2 点）；欠气 → 抛壳靠后（5–6 点）；3 点为理想
-		ejection_clock = clampf(
-			clock_center - (cycle_index - 1.0) * clock_unit,
-			1.0,
-			7.0
-		)
-	# 自由枪机 / 管退式没有导气环节：循环由弹簧与套筒质量决定，
-	# 不参与导气诊断，直接视为正常。后续 M1 再补独立的循环模型。
+	var ejection_clock := clampf(
+		clock_center - (cycle_index - 1.0) * clock_unit,
+		1.0,
+		7.0
+	)
 
 	# ── 精度 ──────────────────────────────────────────────
 	var barrel_quality := clampf(float(gun.get("barrel_quality", 0.8)), 0.0, 1.0)
 	var mount_rigidity := clampf(float(gun.get("mount_rigidity", 0.8)), 0.0, 1.0)
 	var trigger_g := float(gun.get("trigger_weight_g", 2500.0))
 
-	var moa := float(gun.get("ammo_base_moa", prec.get("ammo_base_moa", 1.1)))
+	var moa := float(prec.get("ammo_base_moa", 1.1))
 	moa += float(prec.get("barrel_quality_term_moa", 2.4)) * (1.0 - barrel_quality)
 	moa += float(prec.get("mount_rigidity_term_moa", 1.2)) * (1.0 - mount_rigidity)
 	moa += float(prec.get("trigger_weight_penalty_moa_per_kg", 0.35)) * (trigger_g / 1000.0)
@@ -124,7 +114,7 @@ static func solve(gun: Dictionary, balance: Dictionary) -> Dictionary:
 		"ejection_clock": ejection_clock,
 		"group_moa": moa,
 		"recoil_velocity_fps": recoil_fps,
-		"warnings": _collect_warnings(action, cycle_index, moa, balance),
+		"warnings": _collect_warnings(cycle_index, moa, balance),
 	}
 
 
@@ -136,7 +126,6 @@ static func _resolve_gas_port(gun: Dictionary, fallback: float) -> float:
 
 
 static func _collect_warnings(
-	action: String,
 	cycle_index: float,
 	moa: float,
 	balance: Dictionary
@@ -149,12 +138,10 @@ static func _collect_warnings(
 		out.append("INVALID_INPUT")
 		return out
 
-	# 只有导气式才有过气/欠气的问题
-	if action == "gas":
-		if cycle_index > float(gas.get("overgassed_threshold", 1.30)):
-			out.append("OVERGASSED")
-		elif cycle_index < float(gas.get("undergassed_threshold", 0.70)):
-			out.append("UNDERGASSED")
+	if cycle_index > float(gas.get("overgassed_threshold", 1.30)):
+		out.append("OVERGASSED")
+	elif cycle_index < float(gas.get("undergassed_threshold", 0.70)):
+		out.append("UNDERGASSED")
 
 	if moa > float(prec.get("poor_precision_threshold_moa", 3.0)):
 		out.append("POOR_PRECISION")

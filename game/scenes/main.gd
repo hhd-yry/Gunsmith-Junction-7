@@ -1,126 +1,64 @@
 extends Node3D
-## 从零组装：枪械模板 + 按顺序装入零件。
+## M0/M1 灰盒场景：俯视工位 + 零件拾取检视 + 实时求解读数。
 ##
-## 流程：
-##   - 玩家面前悬浮一个半透明的"空枪框架"，每个槽位代表一个待装零件
-##   - 台面上散放着零件方块，每个都带名字标签
-##   - 当前该装的槽位会高亮，点对应的零件 → 飞入槽位 → 变成实体
-##   - 顺序错了会有提示；右键撤销上一步
-##   - 9 个零件全部装完 → 装配完成
+## 交互：
+##   - 左键单击零件 → 拿起，同时在右侧预览"装上这个零件后的数据"
+##   - 按住左键拖动 → 旋转检视
+##   - 右键 / 空格 / Esc → 放下，读数回到基础配置
 ##
-## 本文件只负责表现与交互。物理计算在 sim/ballistics.gd。
+## 设计约束：本文件只负责表现与交互。
+## 所有物理计算都在 sim/ballistics.gd 里，那边不引用任何 Node。
 
-const TEMPLATE_SCALE := 3.0
-const TEMPLATE_DISTANCE := 1.55
-const TEMPLATE_LIFT := 0.20
-const PLACE_TIME := 0.28
-const BENCH_TOP_Y := 0.95
+const ROTATE_SENSITIVITY := 0.006
+const INSPECT_DISTANCE_FACTOR := 2.2
+const INSPECT_DISTANCE_MIN := 0.30
+const INSPECT_DISTANCE_MAX := 1.40
+const INSPECT_TIME := 0.16
+const HIGHLIGHT_ENERGY := 0.45
 const HIGHLIGHT_COLOR := Color(1.0, 0.78, 0.32)
+const BENCH_TOP_Y := 0.95
 
-## 手枪的基础参数：自由枪机、手枪弹、精度基线比步枪差
-const PISTOL_BASE := {
-	"action": "blowback",
-	"barrel_length_mm": 0.0,
-	"barrel_quality": 0.0,
-	"trigger_weight_g": 3000.0,
-	"mount_rigidity": 0.9,
-	"total_mass_g": 0.0,
-	"velocity_base_fps": 950.0,
-	"velocity_gain_per_mm": 1.6,
-	"velocity_saturation_mm": 300.0,
-	"ammo_base_moa": 3.0,
+## 基础装配：没拿起任何零件时，右侧显示的就是这套数据
+const BASE_BUILD := {
+	"barrel_length_mm": 406.0,
+	"gas_system": "carbine",
+	"buffer_mass_g": 95.0,
+	"suppressor": false,
+	"barrel_quality": 0.85,
+	"mount_rigidity": 0.85,
+	"trigger_weight_g": 2400.0,
+	"total_mass_g": 3200.0,
 }
 
 var _camera: Camera3D
-var _balance: Dictionary = {}
-var _template_basis: Basis
-var _template_origin: Vector3
-var _slots: Array = []
-var _ghost_nodes: Array[MeshInstance3D] = []
-var _ghost_materials: Array[StandardMaterial3D] = []
-var _parts_by_slot: Dictionary = {}
-var _current_index := 0
-var _complete := false
-var _busy := false
 var _hovered: Node3D = null
+var _held: Node3D = null
+var _active_tween: Tween = null
+var _pressed := false
+var _press_moved := false
+var _press_target: Node3D = null
+var _balance: Dictionary = {}
 var _readout: RichTextLabel
-var _message: Label
 
 
 func _ready() -> void:
 	_balance = Ballistics.load_balance()
-	_slots = _pistol_slots()
 	_build_environment()
 	_build_room()
 	_build_workbench()
+	_build_parts()
 	_build_lights()
 	_build_camera()
-	_build_template()
-	_build_bench_parts()
 	_build_hud()
-	_refresh_all()
+	_refresh_readout({})
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-
-
-# ── 模板数据 ────────────────────────────────────────────────
-
-## 9mm 击针手枪，按装配顺序排列。
-## pos / size 是真实尺寸（米），显示时乘以 TEMPLATE_SCALE。
-func _pistol_slots() -> Array:
-	return [
-		{
-			"id": "grip", "label": "握把",
-			"pos": Vector3(-0.048, -0.055, 0.0), "size": Vector3(0.034, 0.085, 0.028),
-			"color": Color(0.24, 0.25, 0.23), "mass_g": 60.0, "values": {},
-		},
-		{
-			"id": "frame", "label": "套筒座",
-			"pos": Vector3(0.0, 0.0, 0.0), "size": Vector3(0.14, 0.032, 0.026),
-			"color": Color(0.30, 0.30, 0.31), "mass_g": 180.0, "values": {},
-		},
-		{
-			"id": "trigger", "label": "扳机组",
-			"pos": Vector3(-0.008, -0.030, 0.0), "size": Vector3(0.026, 0.026, 0.014),
-			"color": Color(0.20, 0.20, 0.22), "mass_g": 45.0,
-			"values": {"trigger_weight_g": 2500.0},
-		},
-		{
-			"id": "barrel", "label": "枪管",
-			"pos": Vector3(0.050, 0.020, 0.0), "size": Vector3(0.105, 0.018, 0.018),
-			"color": Color(0.42, 0.42, 0.44), "mass_g": 130.0,
-			"values": {"barrel_length_mm": 114.0, "barrel_quality": 0.88},
-		},
-		{
-			"id": "recoil_spring", "label": "复进簧",
-			"pos": Vector3(0.048, 0.002, 0.0), "size": Vector3(0.078, 0.012, 0.012),
-			"color": Color(0.62, 0.55, 0.36), "mass_g": 25.0, "values": {},
-		},
-		{
-			"id": "slide", "label": "套筒",
-			"pos": Vector3(0.030, 0.040, 0.0), "size": Vector3(0.195, 0.030, 0.028),
-			"color": Color(0.36, 0.36, 0.38), "mass_g": 280.0, "values": {},
-		},
-		{
-			"id": "firing_pin", "label": "击针",
-			"pos": Vector3(-0.040, 0.040, 0.0), "size": Vector3(0.048, 0.008, 0.008),
-			"color": Color(0.58, 0.58, 0.60), "mass_g": 12.0, "values": {},
-		},
-		{
-			"id": "extractor", "label": "抽壳钩",
-			"pos": Vector3(0.110, 0.040, 0.012), "size": Vector3(0.020, 0.010, 0.006),
-			"color": Color(0.58, 0.58, 0.60), "mass_g": 10.0, "values": {},
-		},
-		{
-			"id": "magazine", "label": "弹匣",
-			"pos": Vector3(-0.048, -0.075, 0.0), "size": Vector3(0.026, 0.080, 0.020),
-			"color": Color(0.22, 0.23, 0.21), "mass_g": 90.0, "values": {},
-		},
-	]
 
 
 # ── 交互 ───────────────────────────────────────────────────
 
 func _physics_process(_delta: float) -> void:
+	if _held != null:
+		return
 	var hit := _raycast_part()
 	if hit == _hovered:
 		return
@@ -139,116 +77,123 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 		if key.keycode == KEY_F11:
 			_toggle_fullscreen()
-		elif key.keycode == KEY_ESCAPE:
-			_undo()
+		elif key.keycode == KEY_ESCAPE or key.keycode == KEY_SPACE:
+			_put_back()
 		return
 
 	if event is InputEventMouseButton:
 		var button := event as InputEventMouseButton
-		if not button.pressed:
-			return
 		if button.button_index == MOUSE_BUTTON_RIGHT:
-			_undo()
-		elif button.button_index == MOUSE_BUTTON_LEFT:
-			var target := _raycast_part()
-			if target != null:
-				_try_place(target)
-
-
-func _try_place(part: Node3D) -> void:
-	if _busy or _complete:
+			if button.pressed:
+				_put_back()
+			return
+		if button.button_index != MOUSE_BUTTON_LEFT:
+			return
+		if button.pressed:
+			_pressed = true
+			_press_moved = false
+			_press_target = _raycast_part()
+		else:
+			_on_left_release()
 		return
-	var slot: Dictionary = part.get_meta("slot")
-	var expected: Dictionary = _slots[_current_index]
-	if slot.id != expected.id:
-		_reject(part, "顺序不对：下一步应该装「%s」" % expected.label)
+
+	if event is InputEventMouseMotion:
+		var motion := event as InputEventMouseMotion
+		if _pressed and motion.relative.length() > 1.0:
+			_press_moved = true
+		# 只有按住左键时才旋转——鼠标悬停不应该转动零件
+		if _held != null and _pressed:
+			_spin(motion.relative)
+
+
+func _on_left_release() -> void:
+	if not _pressed:
 		return
-	_place(part, _current_index)
+	_pressed = false
+
+	if _press_moved:
+		_press_target = null
+		return
+
+	if _press_target != null and _press_target != _held:
+		_pick_up(_press_target)
+
+	_press_target = null
 
 
-func _place(part: Node3D, index: int) -> void:
-	_busy = true
-	_set_highlight(part, false)
+func _pick_up(target: Node3D) -> void:
+	if _held != null:
+		_return_instant(_held)
+	_held = target
+	_set_highlight(_held, false)
 	_hovered = null
-	_set_message("")
+	Input.set_default_cursor_shape(Input.CURSOR_DRAG)
+	_animate_to(_held, _inspect_transform(_held))
+	_refresh_readout(target.get_meta("part_data", {}))
 
-	var slot: Dictionary = _slots[index]
-	var display: Vector3 = part.get_meta("display_size")
-	var slot_size: Vector3 = slot.size
-	var target_scale: Vector3 = (slot_size * TEMPLATE_SCALE) / display
-	var target_basis := Basis(
-		_template_basis.x * target_scale.x,
-		_template_basis.y * target_scale.y,
-		_template_basis.z * target_scale.z
+
+func _put_back() -> void:
+	if _held == null:
+		return
+	var part := _held
+	_held = null
+	Input.set_default_cursor_shape(Input.CURSOR_ARROW)
+	_animate_to(part, part.get_meta("bench_transform"))
+	_refresh_readout({})
+
+
+func _return_instant(part: Node3D) -> void:
+	_kill_tween()
+	part.global_transform = part.get_meta("bench_transform")
+
+
+func _animate_to(node: Node3D, target: Transform3D) -> void:
+	_kill_tween()
+	_active_tween = create_tween()
+	_active_tween.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	_active_tween.tween_property(node, "global_transform", target, INSPECT_TIME)
+
+
+func _kill_tween() -> void:
+	if _active_tween != null and _active_tween.is_valid():
+		_active_tween.kill()
+	_active_tween = null
+
+
+## 拖动开始时若零件还在飞入途中，直接落到检视位，避免和补间打架。
+func _snap_to_inspect() -> void:
+	if _held == null:
+		return
+	if _active_tween == null or not _active_tween.is_valid():
+		return
+	_kill_tween()
+	var anchor := _inspect_transform(_held)
+	_held.global_transform = Transform3D(_held.global_transform.basis, anchor.origin)
+
+
+func _inspect_transform(node: Node3D) -> Transform3D:
+	var size: Vector3 = node.get_meta("size", Vector3(0.3, 0.3, 0.3))
+	var largest := maxf(size.x, maxf(size.y, size.z))
+	var distance := clampf(
+		largest * INSPECT_DISTANCE_FACTOR,
+		INSPECT_DISTANCE_MIN,
+		INSPECT_DISTANCE_MAX
 	)
-	var target := Transform3D(target_basis, _slot_world_pos(slot))
-
-	var tween := create_tween()
-	tween.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-	tween.tween_property(part, "global_transform", target, PLACE_TIME)
-	tween.tween_callback(_finish_place.bind(part, index))
+	var cam := _camera.global_transform
+	var forward := -cam.basis.z
+	return Transform3D(node.global_transform.basis, cam.origin + forward * distance)
 
 
-func _finish_place(part: Node3D, index: int) -> void:
-	part.collision_layer = 0
-	var label := part.get_node_or_null("Label") as Label3D
-	if label != null:
-		label.visible = false
-	_ghost_nodes[index].visible = false
-	_current_index += 1
-	_busy = false
-
-	if _current_index >= _slots.size():
-		_complete = true
-		_set_message("装配完成 —— 一把 9mm 击击手枪")
-	_refresh_all()
-
-
-func _undo() -> void:
-	if _busy or _current_index == 0:
-		return
-	_busy = true
-	_current_index -= 1
-	_complete = false
-
-	var slot: Dictionary = _slots[_current_index]
-	var part: Node3D = _parts_by_slot[slot.id]
-	var bench_transform: Transform3D = part.get_meta("bench_transform")
-
-	var tween := create_tween()
-	tween.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-	tween.tween_property(part, "global_transform", bench_transform, PLACE_TIME)
-	tween.tween_callback(_finish_undo.bind(part, _current_index))
-
-
-func _finish_undo(part: Node3D, index: int) -> void:
-	part.collision_layer = 1
-	var label := part.get_node_or_null("Label") as Label3D
-	if label != null:
-		label.visible = true
-	_ghost_nodes[index].visible = true
-	_busy = false
-	_refresh_all()
-
-
-func _reject(part: Node3D, text: String) -> void:
-	_set_message(text)
-	var mesh_instance := part.get_node_or_null("Mesh") as MeshInstance3D
-	if mesh_instance == null or mesh_instance.mesh == null:
-		return
-	var material := mesh_instance.mesh.material as StandardMaterial3D
-	if material == null:
-		return
-	material.emission_enabled = true
-	material.emission = Color(1.0, 0.25, 0.15)
-	material.emission_energy_multiplier = 1.4
-	var tween := create_tween()
-	tween.tween_interval(0.25)
-	tween.tween_callback(_clear_reject.bind(material))
-
-
-func _clear_reject(material: StandardMaterial3D) -> void:
-	material.emission_enabled = false
+func _spin(relative: Vector2) -> void:
+	_snap_to_inspect()
+	var cam_basis := _camera.global_transform.basis
+	var rotation := (
+		Basis(cam_basis.y, relative.x * ROTATE_SENSITIVITY)
+		* Basis(cam_basis.x, relative.y * ROTATE_SENSITIVITY)
+	)
+	var transform := _held.global_transform
+	transform.basis = (rotation * transform.basis).orthonormalized()
+	_held.global_transform = transform
 
 
 func _raycast_part() -> Node3D:
@@ -275,7 +220,7 @@ func _set_highlight(node: Node3D, enabled: bool) -> void:
 		return
 	material.emission_enabled = enabled
 	material.emission = HIGHLIGHT_COLOR
-	material.emission_energy_multiplier = 0.45
+	material.emission_energy_multiplier = HIGHLIGHT_ENERGY
 
 
 func _toggle_fullscreen() -> void:
@@ -286,65 +231,71 @@ func _toggle_fullscreen() -> void:
 		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
 
 
-# ── 界面刷新 ────────────────────────────────────────────────
+# ── 读数面板 ────────────────────────────────────────────────
 
-func _refresh_all() -> void:
-	for i in _ghost_nodes.size():
-		var material := _ghost_materials[i]
-		if i < _current_index:
-			material.albedo_color = Color(0.40, 0.80, 0.45, 0.05)
-		elif i == _current_index:
-			material.albedo_color = Color(0.65, 0.85, 1.0, 0.30)
-		else:
-			material.albedo_color = Color(0.55, 0.72, 0.95, 0.08)
-	_refresh_readout()
-	_refresh_message()
-
-
-func _refresh_readout() -> void:
+func _refresh_readout(part_data: Dictionary) -> void:
 	if _readout == null:
 		return
 
-	var build := PISTOL_BASE.duplicate()
-	var mass := 0.0
-	for i in _current_index:
-		var slot: Dictionary = _slots[i]
-		build.merge(slot.get("values", {}), true)
-		mass += float(slot.get("mass_g", 0.0))
-	build["total_mass_g"] = mass
+	var build := BASE_BUILD.duplicate()
+	var title := "基础装配"
+	if not part_data.is_empty():
+		build.merge(part_data.get("values", {}), true)
+		title = "预览：" + str(part_data.get("label", "零件"))
 
 	var result := Ballistics.solve(build, _balance)
 	var velocity := float(result["muzzle_velocity_fps"])
+	var cycle := float(result["cycle_index"])
+	var clock := float(result["ejection_clock"])
 	var moa := float(result["group_moa"])
 	var recoil := float(result["recoil_velocity_fps"])
+	var warnings: Array = result["warnings"]
 
 	var lines: Array[String] = []
-	lines.append("[color=#c9a227]9mm 击针手枪[/color]")
-	lines.append("进度   [b]%d / %d[/b]" % [_current_index, _slots.size()])
-	if _current_index < _slots.size():
-		lines.append("下一步 [b]%s[/b]" % str(_slots[_current_index].label))
-	else:
-		lines.append("[color=#7fbf7f]装配完成[/color]")
-	lines.append("[color=#5a5a5a]──────────────[/color]")
+	lines.append("[color=#c9a227]%s[/color]" % title)
 	lines.append("初速   [b]%.0f[/b] fps" % velocity)
+	lines.append("循环   [b]%.2f[/b]  %s" % [cycle, _cycle_label(cycle)])
+	lines.append("抛壳   [b]%.1f[/b] 点  %s" % [clock, _clock_label(clock)])
 	lines.append("精度   [b]%.2f[/b] MOA" % moa)
-	lines.append("全重   [b]%.0f[/b] g" % mass)
 	lines.append("后坐   [b]%.2f[/b] fps" % recoil)
+
+	if warnings.is_empty():
+		lines.append("[color=#7fbf7f]状态正常[/color]")
+	else:
+		for warning in warnings:
+			lines.append("[color=#ff8866]⚠ %s[/color]" % _warning_label(str(warning)))
 
 	_readout.text = "\n".join(lines)
 
 
-func _refresh_message() -> void:
-	if _message == null:
-		return
-	if _complete:
-		return
-	_message.text = ""
+func _cycle_label(cycle: float) -> String:
+	if cycle > 1.30:
+		return "[color=#ff8866]过气[/color]"
+	if cycle < 0.70:
+		return "[color=#66aaff]欠气[/color]"
+	return "[color=#7fbf7f]正常[/color]"
 
 
-func _set_message(text: String) -> void:
-	if _message != null:
-		_message.text = text
+func _clock_label(clock: float) -> String:
+	if clock < 2.0:
+		return "[color=#ff8866]偏前[/color]"
+	if clock > 4.0:
+		return "[color=#66aaff]偏后[/color]"
+	return "[color=#7fbf7f]正常[/color]"
+
+
+func _warning_label(code: String) -> String:
+	match code:
+		"OVERGASSED":
+			return "导气过量：抛壳过猛、后坐增大"
+		"UNDERGASSED":
+			return "导气不足：抛壳无力、可能卡壳"
+		"POOR_PRECISION":
+			return "精度不足：弹着群过大"
+		"INVALID_INPUT":
+			return "装配参数非法"
+		_:
+			return code
 
 
 # ── 场景搭建 ────────────────────────────────────────────────
@@ -387,6 +338,50 @@ func _build_workbench() -> void:
 	_add_box(Vector3(0.0, 1.65, -3.72), Vector3(3.0, 1.1, 0.06), Color(0.30, 0.28, 0.25))
 
 
+func _build_parts() -> void:
+	var steel := Color(0.42, 0.42, 0.44)
+	var polymer := Color(0.26, 0.27, 0.24)
+	var brass := Color(0.72, 0.58, 0.24)
+	var dark := Color(0.20, 0.20, 0.22)
+
+	var row_a := -2.30
+	var row_b := -2.90
+
+	_spawn_part("短枪管", Vector3(-1.05, 0.0, row_a), Vector3(0.28, 0.05, 0.05), steel, {
+		"label": "短枪管 254mm",
+		"values": {"barrel_length_mm": 254.0, "barrel_quality": 0.85},
+	})
+	_spawn_part("长枪管", Vector3(-0.35, 0.0, row_a), Vector3(0.50, 0.05, 0.05), steel, {
+		"label": "长枪管 610mm",
+		"values": {"barrel_length_mm": 610.0, "barrel_quality": 0.85},
+	})
+	_spawn_part("劣质枪管", Vector3(0.35, 0.0, row_a), Vector3(0.40, 0.05, 0.05), dark, {
+		"label": "劣质枪管（锈市翻新）",
+		"values": {"barrel_length_mm": 406.0, "barrel_quality": 0.30},
+	})
+	_spawn_part("消音器", Vector3(1.05, 0.0, row_a), Vector3(0.22, 0.07, 0.07), dark, {
+		"label": "土制消音器",
+		"values": {"suppressor": true},
+	})
+
+	_spawn_part("轻缓冲", Vector3(-1.05, 0.0, row_b), Vector3(0.10, 0.10, 0.10), polymer, {
+		"label": "轻缓冲 60g",
+		"values": {"buffer_mass_g": 60.0},
+	})
+	_spawn_part("重缓冲", Vector3(-0.35, 0.0, row_b), Vector3(0.13, 0.13, 0.13), polymer, {
+		"label": "重缓冲 160g",
+		"values": {"buffer_mass_g": 160.0},
+	})
+	_spawn_part("竞赛扳机", Vector3(0.35, 0.0, row_b), Vector3(0.12, 0.05, 0.08), brass, {
+		"label": "竞赛扳机 1200g",
+		"values": {"trigger_weight_g": 1200.0},
+	})
+	_spawn_part("军规扳机", Vector3(1.05, 0.0, row_b), Vector3(0.12, 0.05, 0.08), steel, {
+		"label": "军规扳机 3500g",
+		"values": {"trigger_weight_g": 3500.0},
+	})
+
+
 func _build_lights() -> void:
 	var key := DirectionalLight3D.new()
 	key.name = "KeyLight"
@@ -414,6 +409,7 @@ func _build_lights() -> void:
 
 
 func _build_camera() -> void:
+	# 俯视工作台：约 60° 俯角，保留一点透视，不是垂直俯视
 	_camera = Camera3D.new()
 	_camera.name = "WorkbenchCamera"
 	_camera.position = Vector3(0.0, 2.60, -1.60)
@@ -423,62 +419,13 @@ func _build_camera() -> void:
 	_camera.look_at(Vector3(0.0, 0.95, -2.55), Vector3.UP)
 
 
-func _build_template() -> void:
-	var cam := _camera.global_transform
-	_template_basis = cam.basis.orthonormalized()
-	# 模板浮在镜头正前方偏上，像一块 AR 全息框架
-	_template_origin = (
-		cam.origin
-		+ (-_template_basis.z) * TEMPLATE_DISTANCE
-		+ _template_basis.y * TEMPLATE_LIFT
-	)
-
-	var root := Node3D.new()
-	root.name = "GunTemplate"
-	add_child(root)
-
-	for slot in _slots:
-		var mesh := BoxMesh.new()
-		mesh.size = slot.size * TEMPLATE_SCALE
-		var material := StandardMaterial3D.new()
-		material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		material.cull_mode = BaseMaterial3D.CULL_DISABLED
-		material.albedo_color = Color(0.55, 0.72, 0.95, 0.08)
-		mesh.material = material
-
-		var instance := MeshInstance3D.new()
-		instance.mesh = mesh
-		instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		root.add_child(instance)
-		instance.global_transform = Transform3D(_template_basis, _slot_world_pos(slot))
-
-		_ghost_nodes.append(instance)
-		_ghost_materials.append(material)
-
-
-func _build_bench_parts() -> void:
-	# 3 × 3 摆在台面上
-	var positions := [
-		Vector3(-0.85, 0.0, -2.20), Vector3(0.0, 0.0, -2.20), Vector3(0.85, 0.0, -2.20),
-		Vector3(-0.85, 0.0, -2.60), Vector3(0.0, 0.0, -2.60), Vector3(0.85, 0.0, -2.60),
-		Vector3(-0.85, 0.0, -3.00), Vector3(0.0, 0.0, -3.00), Vector3(0.85, 0.0, -3.00),
-	]
-
-	for i in _slots.size():
-		var slot: Dictionary = _slots[i]
-		var display := _display_size(slot.size)
-		var body := _spawn_part(slot, positions[i], display)
-		_parts_by_slot[slot.id] = body
-
-
 func _build_hud() -> void:
 	var layer := CanvasLayer.new()
 	layer.name = "HUD"
 	add_child(layer)
 
 	var hint := Label.new()
-	hint.text = "左键点击零件装入框架  ·  右键撤销上一步  ·  F11 全屏"
+	hint.text = "左键单击零件拿起  ·  按住左键拖动旋转  ·  右键放下  ·  F11 全屏"
 	hint.position = Vector2(24, 20)
 	hint.add_theme_color_override("font_color", Color(0.88, 0.84, 0.76))
 	hint.add_theme_font_size_override("font_size", 14)
@@ -503,39 +450,28 @@ func _build_hud() -> void:
 	_readout.add_theme_color_override("default_color", Color(0.85, 0.83, 0.78))
 	panel.add_child(_readout)
 
-	_message = Label.new()
-	_message.position = Vector2(24, 500)
-	_message.add_theme_color_override("font_color", Color(1.0, 0.55, 0.35))
-	_message.add_theme_font_size_override("font_size", 15)
-	layer.add_child(_message)
-
 
 # ── 工具函数 ────────────────────────────────────────────────
 
-func _slot_world_pos(slot: Dictionary) -> Vector3:
-	return _template_origin + _template_basis * (slot.pos * TEMPLATE_SCALE)
-
-
-## 台面上的展示尺寸：把最大边归一到 0.10 米，保证可点击
-func _display_size(real: Vector3) -> Vector3:
-	var largest := maxf(real.x, maxf(real.y, real.z))
-	var k := clampf(0.10 / maxf(largest, 0.001), 0.7, 2.2)
-	return real * k
-
-
-func _spawn_part(slot: Dictionary, position: Vector3, display: Vector3) -> StaticBody3D:
+func _spawn_part(
+	label: String,
+	position: Vector3,
+	size: Vector3,
+	color: Color,
+	part_data: Dictionary = {}
+) -> StaticBody3D:
 	var body := StaticBody3D.new()
-	body.name = str(slot.id)
-	body.position = Vector3(position.x, BENCH_TOP_Y + display.y * 0.5 + 0.005, position.z)
+	body.name = label
+	body.position = Vector3(position.x, BENCH_TOP_Y + size.y * 0.5 + 0.005, position.z)
 
 	var mesh_instance := MeshInstance3D.new()
 	mesh_instance.name = "Mesh"
 	var box := BoxMesh.new()
-	box.size = display
+	box.size = size
 	var material := StandardMaterial3D.new()
-	material.albedo_color = slot.get("color", Color(0.4, 0.4, 0.4))
+	material.albedo_color = color
 	material.roughness = 0.55
-	material.metallic = 0.3
+	material.metallic = 0.35 if color.b > 0.3 else 0.0
 	material.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
 	box.material = material
 	mesh_instance.mesh = box
@@ -543,26 +479,14 @@ func _spawn_part(slot: Dictionary, position: Vector3, display: Vector3) -> Stati
 
 	var collision := CollisionShape3D.new()
 	var shape := BoxShape3D.new()
-	shape.size = display
+	shape.size = size
 	collision.shape = shape
 	body.add_child(collision)
 
-	var label := Label3D.new()
-	label.name = "Label"
-	label.text = str(slot.label)
-	label.font_size = 32
-	label.pixel_size = 0.0055
-	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	label.outline_size = 10
-	label.outline_modulate = Color(0.04, 0.04, 0.05)
-	label.modulate = Color(0.93, 0.91, 0.84)
-	label.position = Vector3(0.0, display.y * 0.5 + 0.055, 0.0)
-	body.add_child(label)
-
 	add_child(body)
 
-	body.set_meta("slot", slot)
-	body.set_meta("display_size", display)
+	body.set_meta("size", size)
+	body.set_meta("part_data", part_data)
 	body.set_meta("bench_transform", body.global_transform)
 	return body
 
