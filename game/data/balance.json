@@ -1,0 +1,37 @@
+{
+  "_comment": "所有可调数值集中在这里。脚本里禁止写魔法数字。",
+  "version": 1,
+
+  "ballistics": {
+    "_comment": "求解器常量。初速随枪管长度增长并饱和。",
+    "velocity_base_fps": 2200,
+    "velocity_gain_per_mm": 1.35,
+    "velocity_saturation_mm": 620,
+    "velocity_noise_fps": 9.0
+  },
+
+  "gas": {
+    "_comment": "循环指数 = 气量 / 缓冲质量。1.0 为理想。",
+    "gas_port_reference_mm": 178,
+    "gas_length_penalty_per_100mm": 0.18,
+    "suppressor_gas_bonus": 0.35,
+    "buffer_mass_reference_g": 95,
+    "ejection_clock_center": 3.0,
+    "ejection_clock_per_cycle_unit": 4.0
+  },
+
+  "precision": {
+    "_comment": "MOA 由弹药基础值、枪管质量、镜座刚性、扳机重共同决定。",
+    "ammo_base_moa": 1.1,
+    "barrel_quality_term_moa": 2.4,
+    "mount_rigidity_term_moa": 1.2,
+    "trigger_weight_penalty_moa_per_kg": 0.35
+  },
+
+  "economy": {
+    "_comment": "占位：经济层参数，M2 之前不生效。",
+    "base_markup": 1.35,
+    "buyer_price_variance": 0.15,
+    "reputation_decay_per_day": 0.2
+  }
+}
