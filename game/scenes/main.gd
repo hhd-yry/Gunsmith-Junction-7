@@ -250,6 +250,7 @@ func _spawn_part(
 	material.albedo_color = color
 	material.roughness = 0.55
 	material.metallic = 0.35 if color.b > 0.3 else 0.0
+	material.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
 	box.material = material
 	mesh_instance.mesh = box
 	body.add_child(mesh_instance)
@@ -271,6 +272,7 @@ func _add_box(position: Vector3, size: Vector3, color: Color) -> MeshInstance3D:
 	var material := StandardMaterial3D.new()
 	material.albedo_color = color
 	material.roughness = 0.9
+	material.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
 	box.material = material
 
 	var instance := MeshInstance3D.new()
