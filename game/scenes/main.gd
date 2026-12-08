@@ -22,6 +22,12 @@ const GUN_INSPECT_TIME := 0.25
 const GUN_ROTATE_SENSITIVITY := 0.007
 const HELD_DISTANCE := 1.05
 const SLOT_SNAP_PIXELS := 110.0
+const PART_FOCUS_DISTANCE := 0.70
+const PART_FOCUS_SIZE := 0.34
+const PART_ROTATE_SENSITIVITY := 0.007
+const FOCUS_TIME := 0.22
+
+enum Mode { IDLE, PART_FOCUS, FRAME_FOCUS }
 
 ## 手枪的基础参数：自由枪机、手枪弹、精度基线比步枪差
 const PISTOL_BASE := {
@@ -44,13 +50,12 @@ var _template_origin: Vector3
 var _gun_root: Node3D
 var _gun_body: StaticBody3D
 var _gun_rest_transform: Transform3D
-var _inspecting := false
 var _gun_tween: Tween = null
+var _mode: Mode = Mode.IDLE
+var _focus_part: Node3D = null
 var _pressed := false
 var _press_moved := false
-var _press_target: Node3D = null
 var _held_part: Node3D = null
-var _just_grabbed := false
 var _slots: Array = []
 var _ghost_nodes: Array[MeshInstance3D] = []
 var _ghost_materials: Array[StandardMaterial3D] = []
@@ -139,21 +144,23 @@ func _pistol_slots() -> Array:
 # ── 交互 ───────────────────────────────────────────────────
 
 func _physics_process(_delta: float) -> void:
-	# 手上的零件跟着鼠标走
+	# 拖拽中的零件跟着鼠标走
 	if _held_part != null:
 		_held_part.global_position = _held_world_position()
 		return
 
-	var hit := _raycast_part()
-	if hit == _hovered:
+	if _mode != Mode.IDLE:
 		return
-	_set_highlight(_hovered, false)
-	_hovered = hit
-	_set_highlight(_hovered, true)
-	var clickable := _hovered != null
-	Input.set_default_cursor_shape(
-		Input.CURSOR_POINTING_HAND if clickable else Input.CURSOR_ARROW
-	)
+
+	var hit := _raycast_part()
+	if hit != _hovered:
+		_set_highlight(_hovered, false)
+		_hovered = hit
+		_set_highlight(_hovered, true)
+		Input.set_default_cursor_shape(
+			Input.CURSOR_POINTING_HAND if hit != null else Input.CURSOR_ARROW
+		)
+	_refresh_hover_tip()
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -163,27 +170,28 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 		if key.keycode == KEY_F11:
 			_toggle_fullscreen()
+		elif key.keycode == KEY_F:
+			_toggle_focus()
 		elif key.keycode == KEY_ESCAPE:
-			_cancel_action()
+			_escape()
 		return
 
 	if event is InputEventMouseButton:
 		var button := event as InputEventMouseButton
 		if button.button_index == MOUSE_BUTTON_RIGHT:
 			if button.pressed:
-				_cancel_action()
+				_on_right_click()
 			return
 		if button.button_index != MOUSE_BUTTON_LEFT:
 			return
 		if button.pressed:
 			_pressed = true
 			_press_moved = false
-			if _inspecting or _held_part != null:
+			# 检视中或手上有零件时，左键只用来拖动旋转
+			if _mode != Mode.IDLE or _held_part != null:
 				return
 			var target := _raycast_part()
-			if target == _gun_body:
-				_press_target = _gun_body
-			elif target != null:
+			if target != null and target != _gun_body:
 				_grab_part(target)
 		else:
 			_on_left_release()
@@ -193,54 +201,72 @@ func _unhandled_input(event: InputEvent) -> void:
 		var motion := event as InputEventMouseMotion
 		if motion.relative.length() > 1.0:
 			_press_moved = true
-		if _inspecting and _pressed:
+		if not _pressed:
+			return
+		if _mode == Mode.FRAME_FOCUS:
 			_spin_gun(motion.relative)
+		elif _mode == Mode.PART_FOCUS:
+			_spin_focused_part(motion.relative)
 
 
-## 右键 / Esc：按当前状态取消——放下检视、放回零件、或拆下最后一个零件
-func _cancel_action() -> void:
-	if _inspecting:
-		_exit_inspect()
-	elif _held_part != null:
+## 右键：框架检视时拆卸最后一个零件；其余情况取消当前动作
+func _on_right_click() -> void:
+	if _mode == Mode.FRAME_FOCUS:
+		_undo()
+		return
+	if _mode == Mode.PART_FOCUS:
+		_exit_part_focus()
+		return
+	if _held_part != null:
 		var part := _held_part
 		_held_part = null
-		_just_grabbed = false
 		_return_part(part)
 		_set_message("")
+
+
+func _escape() -> void:
+	if _mode == Mode.FRAME_FOCUS:
+		_exit_frame_focus()
+	elif _mode == Mode.PART_FOCUS:
+		_exit_part_focus()
+	elif _held_part != null:
+		_on_right_click()
 	else:
 		_undo()
+
+
+## F 键：把鼠标指着的东西拿到屏幕中间检视，再按一次放下
+func _toggle_focus() -> void:
+	if _mode == Mode.FRAME_FOCUS:
+		_exit_frame_focus()
+		return
+	if _mode == Mode.PART_FOCUS:
+		_exit_part_focus()
+		return
+	if _held_part != null:
+		return
+	var target := _raycast_part()
+	if target == _gun_body:
+		_enter_frame_focus()
+	elif target != null:
+		_enter_part_focus(target)
 
 
 func _on_left_release() -> void:
 	if not _pressed:
 		return
 	_pressed = false
-
-	# 手上拿着零件
-	if _held_part != null:
-		# 原地点击（按下没动过）= 拿起并保持在手上
-		if _just_grabbed and not _press_moved:
-			_just_grabbed = false
-			_set_message("已拿起  ·  再点一次放下  ·  或拖到框架上装入  ·  右键放回")
-			return
-		_just_grabbed = false
-		_try_install(_held_part)
+	if _held_part == null:
 		return
-
-	# 点框架：没拖动才算"拿起检视"
-	if not _press_moved and _press_target == _gun_body:
-		_toggle_inspect()
-
-	_press_target = null
+	_try_install(_held_part)
 
 
 func _grab_part(part: Node3D) -> void:
 	_held_part = part
-	_just_grabbed = true
 	part.collision_layer = 0
-	_set_highlight(part, true)
-	_show_info(part)
+	part.reparent(self, true)
 	_hovered = null
+	_refresh_hover_tip()
 	_set_message("拖到框架对应位置松手装入  ·  右键取消")
 
 
@@ -254,7 +280,6 @@ func _held_world_position() -> Vector3:
 func _try_install(part: Node3D) -> void:
 	var index := _nearest_slot_index()
 	_held_part = null
-	_just_grabbed = false
 	_set_highlight(part, false)
 	_set_message("")
 
@@ -292,6 +317,66 @@ func _return_part(part: Node3D) -> void:
 	var tween := create_tween()
 	tween.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 	tween.tween_property(part, "global_transform", bench_transform, PLACE_TIME)
+
+
+# ── 零件检视（F 键）────────────────────────────────────────
+
+func _enter_part_focus(part: Node3D) -> void:
+	if _held_part != null:
+		return
+	_mode = Mode.PART_FOCUS
+	_focus_part = part
+	part.collision_layer = 0
+	part.reparent(self, true)
+	_set_highlight(part, false)
+	_hovered = null
+	_refresh_hover_tip()
+
+	var cam := _camera.global_transform
+	var origin := cam.origin + (-cam.basis.z) * PART_FOCUS_DISTANCE
+	var display: Vector3 = part.get_meta("display_size", Vector3.ONE)
+	var largest := maxf(display.x, maxf(display.y, display.z))
+	var factor := PART_FOCUS_SIZE / maxf(largest, 0.001)
+	var basis := Basis(
+		cam.basis.x * factor,
+		cam.basis.y * factor,
+		cam.basis.z * factor
+	)
+
+	var tween := create_tween()
+	tween.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	tween.tween_property(part, "global_transform", Transform3D(basis, origin), FOCUS_TIME)
+	_set_message("拖动旋转  ·  F 或右键放下")
+	_refresh_readout()
+
+
+func _exit_part_focus() -> void:
+	if _focus_part == null:
+		return
+	var part := _focus_part
+	_focus_part = null
+	_mode = Mode.IDLE
+	part.collision_layer = 1
+	var bench_transform: Transform3D = part.get_meta("bench_transform")
+	var tween := create_tween()
+	tween.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	tween.tween_property(part, "global_transform", bench_transform, FOCUS_TIME)
+	_set_message("")
+	_refresh_readout()
+
+
+func _spin_focused_part(relative: Vector2) -> void:
+	if _focus_part == null:
+		return
+	var cam_basis := _camera.global_transform.basis
+	var rotation := (
+		Basis(cam_basis.y, relative.x * PART_ROTATE_SENSITIVITY)
+		* Basis(cam_basis.x, relative.y * PART_ROTATE_SENSITIVITY)
+	)
+	var transform := _focus_part.global_transform
+	var scale := transform.basis.get_scale()
+	transform.basis = (rotation * transform.basis.orthonormalized()).scaled(scale)
+	_focus_part.global_transform = transform
 
 
 func _place(part: Node3D, index: int) -> void:
@@ -418,21 +503,14 @@ func _toggle_fullscreen() -> void:
 		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
 
 
-# ── 枪械检视 ────────────────────────────────────────────────
+# ── 整枪检视（F 键）────────────────────────────────────────
 
-func _toggle_inspect() -> void:
-	if _inspecting:
-		_exit_inspect()
-	else:
-		_enter_inspect()
-
-
-func _enter_inspect() -> void:
-	if _inspecting:
+func _enter_frame_focus() -> void:
+	if _mode != Mode.IDLE:
 		return
-	_inspecting = true
-	if _info_panel != null:
-		_info_panel.visible = false
+	_mode = Mode.FRAME_FOCUS
+	_hovered = null
+	_refresh_hover_tip()
 
 	var cam := _camera.global_transform
 	var basis := cam.basis.orthonormalized()
@@ -443,15 +521,16 @@ func _enter_inspect() -> void:
 		basis.z * GUN_INSPECT_SCALE
 	)
 	_tween_gun(Transform3D(scaled, origin))
-	_set_message("按住左键拖动旋转  ·  右键放下")
+	_set_message("拖动旋转  ·  右键拆卸零件  ·  F 放下")
 
 
-func _exit_inspect() -> void:
-	if not _inspecting:
+func _exit_frame_focus() -> void:
+	if _mode != Mode.FRAME_FOCUS:
 		return
-	_inspecting = false
+	_mode = Mode.IDLE
 	_tween_gun(_gun_rest_transform)
 	_set_message("")
+	_refresh_readout()
 
 
 func _tween_gun(target: Transform3D) -> void:
@@ -493,6 +572,11 @@ func _refresh_all() -> void:
 
 func _refresh_readout() -> void:
 	if _readout == null:
+		return
+
+	# 检视零件时，右侧面板切换成该零件的详细信息
+	if _mode == Mode.PART_FOCUS and _focus_part != null:
+		_readout.text = _detail_text(_focus_part)
 		return
 
 	var build := PISTOL_BASE.duplicate()
@@ -537,30 +621,54 @@ func _set_message(text: String) -> void:
 		_message.text = text
 
 
-## 点击零件后，在它旁边弹出一个小面板显示名称与属性。
-func _show_info(part: Node3D) -> void:
-	if _info_panel == null or _info_label == null:
-		return
-	var slot: Dictionary = part.get_meta("slot")
-	var values: Dictionary = slot.get("values", {})
-
+## 零件详细信息，显示在右侧面板
+func _detail_text(part: Node3D) -> String:
+	var slot: Dictionary = part.get_meta("slot", {})
+	if slot.is_empty():
+		return ""
 	var lines: Array[String] = []
 	lines.append("[color=#c9a227]%s[/color]" % str(slot.label))
+	lines.append("[color=#5a5a5a]──────────────[/color]")
 	lines.append("质量   [b]%d[/b] g" % int(slot.get("mass_g", 0)))
-	for key in values:
-		lines.append("%s  [b]%s[/b]" % [
-			_value_label(str(key)),
-			_format_value(str(key), values[key]),
-		])
-	_info_label.text = "\n".join(lines)
+	var values: Dictionary = slot.get("values", {})
+	if values.is_empty():
+		lines.append("[color=#7a7a7a]无弹道参数影响[/color]")
+	else:
+		for key in values:
+			lines.append("%s  [b]%s[/b]" % [
+				_value_label(str(key)),
+				_format_value(str(key), values[key]),
+			])
+	return "\n".join(lines)
 
+
+## 鼠标悬停时，在零件上方显示名字与 F 提示
+func _refresh_hover_tip() -> void:
+	if _info_panel == null or _info_label == null:
+		return
+	if _mode != Mode.IDLE or _held_part != null or _hovered == null:
+		_info_panel.visible = false
+		return
+
+	var text := ""
+	var anchor := _hovered.global_position
+	if _hovered == _gun_body:
+		text = "整枪框架    [F] 检视"
+	else:
+		var slot: Dictionary = _hovered.get_meta("slot", {})
+		if slot.is_empty():
+			_info_panel.visible = false
+			return
+		text = "%s    [F] 检视" % str(slot.label)
+
+	_info_label.text = text
 	_info_panel.visible = true
 	_info_panel.reset_size()
 
-	var screen := _camera.unproject_position(part.global_position)
+	var screen := _camera.unproject_position(anchor)
 	var viewport_size := get_viewport().get_visible_rect().size
-	var pos := screen + Vector2(70.0, -60.0)
-	pos.x = clampf(pos.x, 8.0, viewport_size.x - _info_panel.size.x - 8.0)
+	var pos := screen + Vector2(0.0, -44.0)
+	pos.x = clampf(pos.x - _info_panel.size.x * 0.5, 8.0, viewport_size.x - _info_panel.size.x - 8.0)
 	pos.y = clampf(pos.y, 8.0, viewport_size.y - _info_panel.size.y - 8.0)
 	_info_panel.position = pos
 
@@ -743,7 +851,7 @@ func _build_hud() -> void:
 	add_child(layer)
 
 	var hint := Label.new()
-	hint.text = "点方块拿起 · 拖到框架上松手装入 · 点框架检视整枪 · 右键拆下 / 放回 · F11 全屏"
+	hint.text = "悬停查看 · F 检视/放下 · 拖零件到框架装入 · 框架检视中右键拆卸 · F11 全屏"
 	hint.position = Vector2(24, 20)
 	hint.add_theme_color_override("font_color", Color(0.88, 0.84, 0.76))
 	hint.add_theme_font_size_override("font_size", 14)
@@ -776,12 +884,12 @@ func _build_hud() -> void:
 
 	_info_panel = PanelContainer.new()
 	_info_panel.visible = false
-	_info_panel.custom_minimum_size = Vector2(170, 0)
+	_info_panel.custom_minimum_size = Vector2(110, 0)
 	var info_style := StyleBoxFlat.new()
 	info_style.bg_color = Color(0.06, 0.06, 0.07, 0.94)
 	info_style.border_color = Color(0.55, 0.45, 0.25)
 	info_style.set_border_width_all(1)
-	info_style.set_content_margin_all(10)
+	info_style.set_content_margin_all(8)
 	_info_panel.add_theme_stylebox_override("panel", info_style)
 	layer.add_child(_info_panel)
 
@@ -789,8 +897,8 @@ func _build_hud() -> void:
 	_info_label.bbcode_enabled = true
 	_info_label.fit_content = true
 	_info_label.scroll_active = false
-	_info_label.add_theme_font_size_override("normal_font_size", 14)
-	_info_label.add_theme_color_override("default_color", Color(0.88, 0.86, 0.80))
+	_info_label.add_theme_font_size_override("normal_font_size", 13)
+	_info_label.add_theme_color_override("default_color", Color(0.92, 0.90, 0.84))
 	_info_panel.add_child(_info_label)
 
 
