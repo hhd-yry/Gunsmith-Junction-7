@@ -3,7 +3,7 @@
 
 用法（任意目录）：
     python build.py                # 全部已实现的部件
-    python build.py barrel slide   # 指定部件
+    python build.py grip magazine  # 指定部件
 
 输出：
     delivery/<id>.glb
@@ -129,28 +129,30 @@ def build_frame() -> Mesh:
     return m
 
 
-GRIP_WELL = (-55.0, -41.0, 9.5)                    # 弹匣井：X 范围、半宽（弹匣体 12 × 17，四周留 1 mm）
-GRIP_WELL_TOP = -57.5                              # 井深 40 mm
-GRIP_PANEL = (-85.5, -30.5)                        # 侧面防滑纹面板的 Y 范围
-GRIP_GROOVES = (-35.0, -42.0, -49.0, -56.0, -63.0, -70.0, -77.0)   # 面板上的横槽：每条 3 mm 高
+GRIP_TOP, GRIP_BOTTOM = -9.0, -85.0              # 包围盒 Y 范围（34 × 76 × 28，中心 (-48, -47, 0)）
+GRIP_WELL = (-55.0, -41.0, 9.5)                  # 弹匣井：X 范围、半宽（弹匣体 12 × 17，四周留 1 mm）
+GRIP_WELL_TOP = -14.0                            # 井顶 Y：井深 64 mm，刚好容下弹匣体
+GRIP_POCKET = (-61.25, 10.25, -78.75)            # 底板槽：后壁 X、两侧半宽、槽顶 Y（底板 26 × 20 × 6，四周留 0.25 mm）
+GRIP_PANEL = (-78.0, -30.5)                      # 侧面防滑纹面板的 Y 范围
+GRIP_GROOVES = (-32.0, -39.0, -46.0, -53.0, -60.0, -67.0, -74.0)   # 面板上的横槽：每条 3 mm 高
 
 
 def grip_rear(y: float) -> float:
-    """握把后缘：下段后倾约 8.6°，上段向前收成虎口弧线，顶端向后伸出。"""
+    """握把后缘：下段后倾约 10.2°，上段向前收成虎口弧线，顶端向后伸出。"""
     if y <= -35.0:
-        return -65.0 + (y + 97.5) * (9.5 / 62.5)
+        return -65.0 + (y + 85.0) * 0.18
     if y <= -25.0:
-        return -55.5 + (y + 35.0) * 0.1
+        return -56.0 - (y + 35.0) * 0.1
     if y <= -17.5:
-        return -56.5 + (y + 25.0) * (3.5 / 7.5)
-    if y <= -14.0:
-        return -60.0 + (y + 17.5) * (5.0 / 3.5)
+        return -57.0 - (y + 25.0) * 0.4
+    if y <= -12.0:
+        return -60.0 - (y + 17.5) * (5.0 / 5.5)
     return -65.0
 
 
 def grip_front(y: float) -> float:
-    """握把前缘：前倾约 4.4°。"""
-    return -31.0 + (y + 12.5) * (6.5 / 85.0)
+    """握把前缘：前倾约 5.6°。"""
+    return -31.0 + (y - GRIP_TOP) * (7.5 / 76.0)
 
 
 def grip_panel(y: float) -> float:
@@ -170,35 +172,94 @@ def grip_section(y: float) -> list[tuple[float, float, float]]:
     return [(x, y, z) for x, z in pts]
 
 
-def well_ring(y: float, outer) -> list[tuple[float, float, float]]:
-    """弹匣井在高度 y 处的轮廓：把外轮廓的每个点沿径向投到井的矩形上，保证与外轮廓一一对应。"""
+def grip_mouth(y: float) -> list[tuple[float, float, float]]:
+    """底板槽在高度 y 处的轮廓，12 个点，与握把外轮廓一一对应：后壁、两侧壁，前端敞开。"""
+    x0, hz = GRIP_POCKET[0], GRIP_POCKET[1]
+    xf = grip_front(y)
+    right = [(x0, 5.0), (x0, hz), (x0 + 3.0, hz), ((x0 + xf) / 2, hz), (xf - 0.6, hz), (xf, 10.0)]
+    pts = right + [(x, -z) for x, z in reversed(right)]
+    return [(x, y, z) for x, z in pts]
+
+
+def grip_well_ring(y: float) -> list[tuple[float, float, float]]:
+    """弹匣井在高度 y 处的轮廓，12 个点，与底板槽轮廓一一对应。"""
     x0, x1, hz = GRIP_WELL
-    cx = (x0 + x1) / 2
-    out = []
-    for px, _py, pz in outer:
-        dx, dz = px - cx, pz
-        tx = ((x1 - cx) / dx if dx > 0 else (x0 - cx) / dx) if abs(dx) > 1e-9 else math.inf
-        tz = (hz / dz if dz > 0 else -hz / dz) if abs(dz) > 1e-9 else math.inf
-        t = min(tx, tz)
-        out.append((cx + dx * t, y, dz * t))
-    return out
+    right = [(x0, 2.5), (x0, hz), (x0 + 2.5, hz), ((x0 + x1) / 2 + 1.0, hz), (x1, hz), (x1, 7.5)]
+    pts = right + [(x, -z) for x, z in reversed(right)]
+    return [(x, y, z) for x, z in pts]
 
 
 def build_grip() -> Mesh:
-    """握把：向下略后倾的板状，侧面有防滑纹，底部开口装弹匣。包围盒 34 × 85 × 28 mm。"""
-    ys = [-12.5, -14.0, -17.5, -25.0, -30.0, GRIP_PANEL[1]]
+    """握把：向下略后倾的板状，侧面有防滑纹，底部有弹匣井和底板槽。包围盒 34 × 76 × 28 mm。"""
+    ys = [GRIP_TOP, -12.0, -17.5, -25.0, -30.0, GRIP_PANEL[1]]
     for g in GRIP_GROOVES:
         ys += [g + 0.3, g, g - 3.0, g - 3.3]
-    ys += [GRIP_PANEL[0], -86.0, -97.5]
+    ys += [GRIP_PANEL[0], GRIP_POCKET[2], GRIP_BOTTOM]
     rings = [grip_section(y) for y in ys]
-    rings.append(well_ring(-97.5, rings[-1]))        # 底面：从外轮廓折进弹匣井
-    rings.append(well_ring(GRIP_WELL_TOP, rings[-2]))  # 井壁向上 40 mm，再封顶
+    k = len(rings)
+    rings += [
+        grip_mouth(GRIP_BOTTOM),      # 底面：从外轮廓折进底板槽
+        grip_mouth(GRIP_POCKET[2]),   # 槽壁向上到槽顶
+        grip_well_ring(GRIP_POCKET[2]),  # 槽顶：折进弹匣井
+        grip_well_ring(GRIP_WELL_TOP),   # 井壁向上 64 mm，再封顶
+    ]
+    m = Mesh()
+    # 底板槽这一段的前壁要敞开（底板从这里伸出去）：外侧前脸（k-2 带）和槽的前壁（k 带）都不生成
+    ring_sequence(m, rings, skip={(k - 2, 5), (k, 5)})
+    return m
+
+
+MAG_PLATE = (-61.0, -35.0, 10.0, -85.0, -79.0)   # 底板：X 范围、半宽、Y 范围
+MAG_BODY = (-54.0, -42.0, 8.5, -79.0, -15.0)     # 匣体：X 范围、半宽、Y 范围
+MAG_SLOT = (-52.0, -45.5, 4.0, -20.0)            # 顶部装弹口：X 范围、半宽、底面 Y
+
+
+def mag_section(y: float, xr: float, xf: float, hz: float, ch: float) -> list[tuple[float, float, float]]:
+    """弹匣在高度 y 处的水平截面，12 个点：后缘中点起，沿右侧向前，再沿左侧向后。四角倒角 ch。"""
+    right = [(xr, 3.0), (xr, hz - ch), (xr + ch, hz), (xf - ch, hz), (xf, hz - ch), (xf, 3.0)]
+    pts = right + [(x, -z) for x, z in reversed(right)]
+    return [(x, y, z) for x, z in pts]
+
+
+def mag_slot_ring(y: float) -> list[tuple[float, float, float]]:
+    """顶部装弹口在高度 y 处的轮廓，12 个点，与匣体顶端截面一一对应。"""
+    x0, x1, hz = MAG_SLOT[:3]
+    right = [(x0, 1.0), (x0, hz), (x0 + 1.5, hz), ((x0 + x1) / 2 + 1.0, hz), (x1, hz), (x1, 1.0)]
+    pts = right + [(x, -z) for x, z in reversed(right)]
+    return [(x, y, z) for x, z in pts]
+
+
+def build_magazine() -> Mesh:
+    """弹匣：扁长方体 + 底板。底板嵌在握把底部的槽里，前端伸出 3.5 mm。包围盒 26 × 70 × 20 mm。"""
+    px0, px1, phz, py0, py1 = MAG_PLATE
+    bx0, bx1, bhz, by0, by1 = MAG_BODY
+    rings = [
+        mag_section(py0, px0 + 1, px1 - 1, phz - 1, 2.5),      # 底板底面（四周 1 mm 倒角）
+        mag_section(py0 + 1, px0, px1, phz, 2.5),
+        mag_section(py1 - 1, px0, px1, phz, 2.5),
+        mag_section(py1, px0 + 1, px1 - 1, phz - 1, 2.5),      # 底板顶面
+        mag_section(by0, bx0, bx1, bhz, 1.5),                  # 匣体
+    ]
+    for y in (-70.0, -56.0):                                   # 两道加强筋：凸出 0.5 mm，高 5 mm（自下而上）
+        rings += [
+            mag_section(y - 6.0, bx0, bx1, bhz, 1.5),
+            mag_section(y - 5.5, bx0 - 0.5, bx1 + 0.5, bhz + 0.5, 1.5),
+            mag_section(y - 0.5, bx0 - 0.5, bx1 + 0.5, bhz + 0.5, 1.5),
+            mag_section(y, bx0, bx1, bhz, 1.5),
+        ]
+    rings += [
+        mag_section(-22.0, bx0, bx1, bhz, 1.5),
+        mag_section(by1, bx0 + 1, bx1 - 1, bhz - 0.5, 1.5),    # 顶端略收窄
+        mag_slot_ring(by1),                                    # 顶面折进装弹口
+        mag_slot_ring(MAG_SLOT[3]),                            # 口壁向下 5 mm，再封底
+    ]
     m = Mesh()
     ring_sequence(m, rings)
     return m
 
 
-PARTS = {"barrel": build_barrel, "slide": build_slide, "frame": build_frame, "grip": build_grip}
+PARTS = {"barrel": build_barrel, "slide": build_slide, "frame": build_frame, "grip": build_grip,
+         "magazine": build_magazine}
 
 # 特征探针：(说明, 起点, 方向, 取哪个轴的坐标, 设计值)，坐标为装配坐标毫米
 PROBES = {
@@ -225,14 +286,28 @@ PROBES = {
         ("握把接口侧面", (-50, -13, 100), (0, 0, -1), 2, 13.0),
     ],
     "grip": [
-        ("弹匣井顶（深 40 mm）", (-48, -200, 0), (0, 1, 0), 1, -57.5),
-        ("底面", (-60, -200, 0), (0, 1, 0), 1, -97.5),
-        ("防滑纹面板", (-45, -40, 100), (0, 0, -1), 2, 13.2),
-        ("防滑纹横槽", (-45, -36.5, 100), (0, 0, -1), 2, 12.5),
-        ("面板以外侧面", (-45, -90, 100), (0, 0, -1), 2, 14.0),
-        ("前缘（下段）", (100, -90, 0), (-1, 0, 0), 0, grip_front(-90.0)),
-        ("后缘（下段）", (-200, -90, 0), (1, 0, 0), 0, grip_rear(-90.0)),
-        ("后缘（虎口最窄处）", (-200, -35, 0), (1, 0, 0), 0, -55.5),
+        ("弹匣井顶（井深 64 mm）", (-48, -200, 0), (0, 1, 0), 1, GRIP_WELL_TOP),
+        ("底板槽顶", (-58, -200, 0), (0, 1, 0), 1, GRIP_POCKET[2]),
+        ("底面（后壁）", (-63, -200, 0), (0, 1, 0), 1, GRIP_BOTTOM),
+        ("底面（侧壁）", (-50, -200, 12), (0, 1, 0), 1, GRIP_BOTTOM),
+        ("防滑纹面板", (-45, -37, 100), (0, 0, -1), 2, 13.2),
+        ("防滑纹横槽", (-45, -33.5, 100), (0, 0, -1), 2, 12.5),
+        ("面板以外侧面", (-45, -80, 100), (0, 0, -1), 2, 14.0),
+        ("前缘（下段）", (100, -70, 0), (-1, 0, 0), 0, grip_front(-70.0)),
+        ("后缘（下段）", (-200, -80, 0), (1, 0, 0), 0, grip_rear(-80.0)),
+        ("后缘（虎口最窄处）", (-200, -35, 0), (1, 0, 0), 0, -56.0),
+        ("后缘（虎口弧线）", (-200, -17.5, 0), (1, 0, 0), 0, -60.0),
+        ("后缘（顶端）", (-200, -10, 0), (1, 0, 0), 0, -65.0),
+        ("顶面", (-48, 100, 0), (0, -1, 0), 1, GRIP_TOP),
+    ],
+    "magazine": [
+        ("底板底面", (-48, -200, 0), (0, 1, 0), 1, MAG_PLATE[3]),
+        ("底板顶面（前端伸出部分）", (-36.5, 100, 0), (0, -1, 0), 1, MAG_PLATE[4]),
+        ("匣体侧面", (-48, -40, 100), (0, 0, -1), 2, MAG_BODY[2]),
+        ("加强筋", (-48, -73, 100), (0, 0, -1), 2, MAG_BODY[2] + 0.5),
+        ("前缘", (100, -40, 0), (-1, 0, 0), 0, MAG_BODY[1]),
+        ("顶部装弹口底", (-48, 100, 0), (0, -1, 0), 1, MAG_SLOT[3]),
+        ("顶面", (-48, 100, 6), (0, -1, 0), 1, MAG_BODY[4]),
     ],
 }
 
@@ -241,7 +316,8 @@ THIRD = {
     "barrel": ("front", "枪口端视（从 +X 看）"),
     "slide": ("top", "俯视（从 +Y 看）"),
     "frame": ("front", "前端视（从 +X 看）"),
-    "grip": ("bottom", "仰视（从 −Y 看，弹匣井开口）"),
+    "grip": ("bottom", "仰视（从 −Y 看，底板槽开口）"),
+    "magazine": ("front", "前端视（从 +X 看）"),
 }
 
 

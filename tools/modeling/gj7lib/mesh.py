@@ -207,6 +207,15 @@ def add_lathe(mesh: Mesh, profile, segments: int = 20) -> None:
         mesh.end_island()
 
 
+def _area(a, b, c) -> float:
+    """三角形面积（平方毫米）。"""
+    a, b, c = (np.asarray(p, dtype=float) for p in (a, b, c))
+    return 0.5 * float(np.linalg.norm(np.cross(b - a, c - a)))
+
+
+_EPS = 1e-9  # 面积小于此值（平方毫米）的三角形视为退化，不生成
+
+
 def _cap(mesh: Mesh, ring, reverse: bool) -> None:
     """用三角扇封住一个环（要求环相对质心是星形的）。UV 岛是环的真实形状。"""
     R = np.array(ring, dtype=float)
@@ -221,20 +230,25 @@ def _cap(mesh: Mesh, ring, reverse: bool) -> None:
     cv = mesh.vertex(c, (0.0, 0.0))
     vs = [mesh.vertex(p, (float((p - c) @ e1), float((p - c) @ e2))) for p in R]
     for j in range(len(R)):
-        a, b = vs[j], vs[(j + 1) % len(R)]
+        j1 = (j + 1) % len(R)
+        if _area(c, R[j], R[j1]) <= _EPS:
+            continue
         if reverse:
-            mesh.tri(cv, b, a)
+            mesh.tri(cv, vs[j1], vs[j])
         else:
-            mesh.tri(cv, a, b)
+            mesh.tri(cv, vs[j], vs[j1])
     mesh.end_island()
 
 
-def ring_sequence(mesh: Mesh, rings, cap_start: bool = True, cap_end: bool = True) -> None:
+def ring_sequence(mesh: Mesh, rings, cap_start: bool = True, cap_end: bool = True, skip=()) -> None:
     """沿一串闭合环放样：相邻两环之间连四边形，首尾可选封口。
 
     rings: [[(x, y, z), ...], ...]，每环点数相同、走向一致，单位毫米。
     整段侧面是一个矩形 UV 岛；每个封口是独立的 UV 岛。环可以折返（例如外壳 → 底面 → 内孔），
     只要相邻两环的点一一对应、不交叉即可。
+
+    skip: [(环间序号, 边序号), ...]，这些四边形不生成（例如开一个口子）。
+    面积为零的三角形（相邻两环有重合的点）自动跳过。
     """
     R = np.array(rings, dtype=float)
     n = R.shape[1]
@@ -249,12 +263,18 @@ def ring_sequence(mesh: Mesh, rings, cap_start: bool = True, cap_end: bool = Tru
     for k in range(len(R)):
         for j in range(n + 1):
             idx[k, j] = mesh.vertex(R[k, j % n], (u[k, j], v[k]))
+    skip = set(skip)
     mesh.begin_shell()
     for k in range(len(R) - 1):
         for j in range(n):
+            if (k, j) in skip:
+                continue
+            j1 = (j + 1) % n
             a, b, c, d = idx[k, j], idx[k, j + 1], idx[k + 1, j + 1], idx[k + 1, j]
-            mesh.tri(a, b, c)
-            mesh.tri(a, c, d)
+            if _area(R[k, j], R[k, j1], R[k + 1, j1]) > _EPS:
+                mesh.tri(a, b, c)
+            if _area(R[k, j], R[k + 1, j1], R[k + 1, j]) > _EPS:
+                mesh.tri(a, c, d)
     mesh.end_island()
     if cap_start:
         _cap(mesh, R[0], reverse=True)
