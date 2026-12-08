@@ -21,7 +21,7 @@ DELIVERY = ROOT / "delivery"
 
 # 来自 docs/MODELING-BRIEF.md 第 2 节，必须与 game/scenes/main.gd 的 _pistol_slots() 一致
 SPEC = {
-    "grip":          {"cn": "握把",     "size": (34, 85, 28),   "offset": (-48, -55, 0)},
+    "grip":          {"cn": "握把",     "size": (34, 76, 28),   "offset": (-48, -47, 0)},
     "frame":         {"cn": "套筒座",   "size": (140, 32, 26),  "offset": (0, 0, 0)},
     "trigger":       {"cn": "扳机组",   "size": (26, 26, 14),   "offset": (-8, -30, 0)},
     "barrel":        {"cn": "枪管",     "size": (105, 18, 18),  "offset": (50, 20, 0)},
@@ -29,7 +29,7 @@ SPEC = {
     "slide":         {"cn": "套筒",     "size": (195, 30, 28),  "offset": (30, 40, 0)},
     "firing_pin":    {"cn": "击针",     "size": (48, 8, 8),     "offset": (-40, 40, 0)},
     "extractor":     {"cn": "抽壳钩",   "size": (20, 10, 6),    "offset": (110, 40, 12)},
-    "magazine":      {"cn": "弹匣",     "size": (26, 80, 20),   "offset": (-48, -75, 0)},
+    "magazine":      {"cn": "弹匣",     "size": (26, 70, 20),   "offset": (-48, -50, 0)},
 }
 
 SIZE_TOLERANCE = 0.05      # 尺寸误差上限 5%
