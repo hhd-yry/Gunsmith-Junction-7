@@ -16,6 +16,10 @@ const TEMPLATE_LIFT := 0.20
 const PLACE_TIME := 0.28
 const BENCH_TOP_Y := 0.95
 const HIGHLIGHT_COLOR := Color(1.0, 0.78, 0.32)
+const GUN_INSPECT_DISTANCE := 0.95
+const GUN_INSPECT_SCALE := 1.7
+const GUN_INSPECT_TIME := 0.25
+const GUN_ROTATE_SENSITIVITY := 0.007
 
 ## 手枪的基础参数：自由枪机、手枪弹、精度基线比步枪差
 const PISTOL_BASE := {
@@ -35,6 +39,14 @@ var _camera: Camera3D
 var _balance: Dictionary = {}
 var _template_basis: Basis
 var _template_origin: Vector3
+var _gun_root: Node3D
+var _gun_body: StaticBody3D
+var _gun_rest_transform: Transform3D
+var _inspecting := false
+var _gun_tween: Tween = null
+var _pressed := false
+var _press_moved := false
+var _press_target: Node3D = null
 var _slots: Array = []
 var _ghost_nodes: Array[MeshInstance3D] = []
 var _ghost_materials: Array[StandardMaterial3D] = []
@@ -129,8 +141,9 @@ func _physics_process(_delta: float) -> void:
 	_set_highlight(_hovered, false)
 	_hovered = hit
 	_set_highlight(_hovered, true)
+	var clickable := _hovered != null
 	Input.set_default_cursor_shape(
-		Input.CURSOR_POINTING_HAND if _hovered != null else Input.CURSOR_ARROW
+		Input.CURSOR_POINTING_HAND if clickable else Input.CURSOR_ARROW
 	)
 
 
@@ -150,11 +163,39 @@ func _unhandled_input(event: InputEvent) -> void:
 		if not button.pressed:
 			return
 		if button.button_index == MOUSE_BUTTON_RIGHT:
-			_undo()
+			if _inspecting:
+				_exit_inspect()
+			else:
+				_undo()
 		elif button.button_index == MOUSE_BUTTON_LEFT:
-			var target := _raycast_part()
-			if target != null:
-				_try_place(target)
+			_pressed = true
+			_press_moved = false
+			_press_target = _raycast_part()
+		return
+
+	if event is InputEventMouseMotion:
+		var motion := event as InputEventMouseMotion
+		if _pressed and motion.relative.length() > 1.0:
+			_press_moved = true
+		if _inspecting and _pressed:
+			_spin_gun(motion.relative)
+
+
+func _on_left_release() -> void:
+	if not _pressed:
+		return
+	_pressed = false
+
+	if _press_moved:
+		_press_target = null
+		return
+
+	if _press_target == _gun_body:
+		_toggle_inspect()
+	elif _press_target != null:
+		_try_place(_press_target)
+
+	_press_target = null
 
 
 func _try_place(part: Node3D) -> void:
@@ -179,12 +220,11 @@ func _place(part: Node3D, index: int) -> void:
 	var display: Vector3 = part.get_meta("display_size")
 	var slot_size: Vector3 = slot.size
 	var target_scale: Vector3 = (slot_size * TEMPLATE_SCALE) / display
-	var target_basis := Basis(
-		_template_basis.x * target_scale.x,
-		_template_basis.y * target_scale.y,
-		_template_basis.z * target_scale.z
+	var local := Transform3D(
+		Basis.IDENTITY.scaled(target_scale),
+		slot.pos * TEMPLATE_SCALE
 	)
-	var target := Transform3D(target_basis, _slot_world_pos(slot))
+	var target: Transform3D = _gun_root.global_transform * local
 
 	var tween := create_tween()
 	tween.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
@@ -194,6 +234,7 @@ func _place(part: Node3D, index: int) -> void:
 
 func _finish_place(part: Node3D, index: int) -> void:
 	part.collision_layer = 0
+	part.reparent(_gun_root, true)
 	_ghost_nodes[index].visible = false
 	_current_index += 1
 	_busy = false
@@ -213,6 +254,7 @@ func _undo() -> void:
 
 	var slot: Dictionary = _slots[_current_index]
 	var part: Node3D = _parts_by_slot[slot.id]
+	part.reparent(self, true)
 	var bench_transform: Transform3D = part.get_meta("bench_transform")
 
 	var tween := create_tween()
@@ -281,6 +323,64 @@ func _toggle_fullscreen() -> void:
 		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
 	else:
 		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
+
+
+# ── 枪械检视 ────────────────────────────────────────────────
+
+func _toggle_inspect() -> void:
+	if _inspecting:
+		_exit_inspect()
+	else:
+		_enter_inspect()
+
+
+func _enter_inspect() -> void:
+	if _inspecting:
+		return
+	_inspecting = true
+	if _info_panel != null:
+		_info_panel.visible = false
+
+	var cam := _camera.global_transform
+	var basis := cam.basis.orthonormalized()
+	var origin := cam.origin + (-basis.z) * GUN_INSPECT_DISTANCE
+	var scaled := Basis(
+		basis.x * GUN_INSPECT_SCALE,
+		basis.y * GUN_INSPECT_SCALE,
+		basis.z * GUN_INSPECT_SCALE
+	)
+	_tween_gun(Transform3D(scaled, origin))
+	_set_message("按住左键拖动旋转  ·  右键放下")
+
+
+func _exit_inspect() -> void:
+	if not _inspecting:
+		return
+	_inspecting = false
+	_tween_gun(_gun_rest_transform)
+	_set_message("")
+
+
+func _tween_gun(target: Transform3D) -> void:
+	if _gun_tween != null and _gun_tween.is_valid():
+		_gun_tween.kill()
+	_gun_tween = create_tween()
+	_gun_tween.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	_gun_tween.tween_property(_gun_root, "global_transform", target, GUN_INSPECT_TIME)
+
+
+func _spin_gun(relative: Vector2) -> void:
+	if _gun_tween != null and _gun_tween.is_valid():
+		_gun_tween.kill()
+	var cam_basis := _camera.global_transform.basis
+	var rotation := (
+		Basis(cam_basis.y, relative.x * GUN_ROTATE_SENSITIVITY)
+		* Basis(cam_basis.x, relative.y * GUN_ROTATE_SENSITIVITY)
+	)
+	var transform := _gun_root.global_transform
+	var scale := transform.basis.get_scale()
+	transform.basis = (rotation * transform.basis.orthonormalized()).scaled(scale)
+	_gun_root.global_transform = transform
 
 
 # ── 界面刷新 ────────────────────────────────────────────────
@@ -482,9 +582,14 @@ func _build_template() -> void:
 		+ _template_basis.y * TEMPLATE_LIFT
 	)
 
-	var root := Node3D.new()
-	root.name = "GunTemplate"
-	add_child(root)
+	_gun_root = Node3D.new()
+	_gun_root.name = "GunRoot"
+	add_child(_gun_root)
+	_gun_root.global_transform = Transform3D(_template_basis, _template_origin)
+	_gun_rest_transform = _gun_root.global_transform
+
+	var min_bound := Vector3.INF
+	var max_bound := -Vector3.INF
 
 	for slot in _slots:
 		var mesh := BoxMesh.new()
@@ -499,11 +604,27 @@ func _build_template() -> void:
 		var instance := MeshInstance3D.new()
 		instance.mesh = mesh
 		instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		root.add_child(instance)
-		instance.global_transform = Transform3D(_template_basis, _slot_world_pos(slot))
+		_gun_root.add_child(instance)
+		instance.transform = _slot_local_transform(slot)
+
+		var center: Vector3 = slot.pos * TEMPLATE_SCALE
+		var half: Vector3 = slot.size * TEMPLATE_SCALE * 0.5
+		min_bound = min_bound.min(center - half)
+		max_bound = max_bound.max(center + half)
 
 		_ghost_nodes.append(instance)
 		_ghost_materials.append(material)
+
+	# 整个框架一个碰撞盒：点它可以把整把枪拿起来检视
+	_gun_body = StaticBody3D.new()
+	_gun_body.name = "GunBody"
+	var collision := CollisionShape3D.new()
+	var shape := BoxShape3D.new()
+	shape.size = (max_bound - min_bound) + Vector3(0.06, 0.06, 0.06)
+	collision.shape = shape
+	_gun_body.add_child(collision)
+	_gun_body.transform = Transform3D(Basis(), (min_bound + max_bound) * 0.5)
+	_gun_root.add_child(_gun_body)
 
 
 func _build_bench_parts() -> void:
@@ -527,7 +648,7 @@ func _build_hud() -> void:
 	add_child(layer)
 
 	var hint := Label.new()
-	hint.text = "左键点击方块查看信息并装入框架  ·  右键撤销上一步  ·  F11 全屏"
+	hint.text = "左键点方块：看信息并装入框架  ·  点框架：拿起整把枪  ·  右键：撤销 / 放下  ·  F11 全屏"
 	hint.position = Vector2(24, 20)
 	hint.add_theme_color_override("font_color", Color(0.88, 0.84, 0.76))
 	hint.add_theme_font_size_override("font_size", 14)
@@ -580,8 +701,8 @@ func _build_hud() -> void:
 
 # ── 工具函数 ────────────────────────────────────────────────
 
-func _slot_world_pos(slot: Dictionary) -> Vector3:
-	return _template_origin + _template_basis * (slot.pos * TEMPLATE_SCALE)
+func _slot_local_transform(slot: Dictionary) -> Transform3D:
+	return Transform3D(Basis(), slot.pos * TEMPLATE_SCALE)
 
 
 ## 台面上的展示尺寸：整体放大 2.4 倍，并夹在 0.06–0.20 米之间。
