@@ -1,13 +1,13 @@
 extends Node3D
-## M0 灰盒场景：俯视工位 + 零件拾取检视。
+## M0/M1 灰盒场景：俯视工位 + 零件拾取检视 + 实时求解读数。
 ##
-## 交互模型（已确认）：
-##   - 左键点击零件 → 零件飞到镜头前，进入检视状态
-##   - 按住拖动     → 旋转检视
-##   - 再点一次 / 点空白 / 右键 / Esc → 放回台面
-##   - 松手不会放回，方便反复观察
+## 交互：
+##   - 左键单击零件 → 拿起，同时在右侧预览"装上这个零件后的数据"
+##   - 按住左键拖动 → 旋转检视
+##   - 右键 / 空格 / Esc → 放下，读数回到基础配置
 ##
-## 本文件不包含任何模拟逻辑——求解器在 sim/ 下，与场景无关。
+## 设计约束：本文件只负责表现与交互。
+## 所有物理计算都在 sim/ballistics.gd 里，那边不引用任何 Node。
 
 const ROTATE_SENSITIVITY := 0.006
 const INSPECT_DISTANCE_FACTOR := 2.2
@@ -18,6 +18,18 @@ const HIGHLIGHT_ENERGY := 0.45
 const HIGHLIGHT_COLOR := Color(1.0, 0.78, 0.32)
 const BENCH_TOP_Y := 0.95
 
+## 基础装配：没拿起任何零件时，右侧显示的就是这套数据
+const BASE_BUILD := {
+	"barrel_length_mm": 406.0,
+	"gas_system": "carbine",
+	"buffer_mass_g": 95.0,
+	"suppressor": false,
+	"barrel_quality": 0.85,
+	"mount_rigidity": 0.85,
+	"trigger_weight_g": 2400.0,
+	"total_mass_g": 3200.0,
+}
+
 var _camera: Camera3D
 var _hovered: Node3D = null
 var _held: Node3D = null
@@ -25,9 +37,12 @@ var _active_tween: Tween = null
 var _pressed := false
 var _press_moved := false
 var _press_target: Node3D = null
+var _balance: Dictionary = {}
+var _readout: RichTextLabel
 
 
 func _ready() -> void:
+	_balance = Ballistics.load_balance()
 	_build_environment()
 	_build_room()
 	_build_workbench()
@@ -35,6 +50,7 @@ func _ready() -> void:
 	_build_lights()
 	_build_camera()
 	_build_hud()
+	_refresh_readout({})
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 
@@ -90,10 +106,6 @@ func _unhandled_input(event: InputEvent) -> void:
 			_spin(motion.relative)
 
 
-## 区分「单击」和「按住拖动」：
-##   - 单击 = 拿起 / 换一个零件
-##   - 拖动 = 只旋转，不改变拿起状态
-##   - 放下统一走右键（或空格 / Esc）
 func _on_left_release() -> void:
 	if not _pressed:
 		return
@@ -116,9 +128,8 @@ func _pick_up(target: Node3D) -> void:
 	_set_highlight(_held, false)
 	_hovered = null
 	Input.set_default_cursor_shape(Input.CURSOR_DRAG)
-
-	var target_transform := _inspect_transform(_held)
-	_animate_to(_held, target_transform)
+	_animate_to(_held, _inspect_transform(_held))
+	_refresh_readout(target.get_meta("part_data", {}))
 
 
 func _put_back() -> void:
@@ -127,8 +138,8 @@ func _put_back() -> void:
 	var part := _held
 	_held = null
 	Input.set_default_cursor_shape(Input.CURSOR_ARROW)
-	var bench_transform: Transform3D = part.get_meta("bench_transform")
-	_animate_to(part, bench_transform)
+	_animate_to(part, part.get_meta("bench_transform"))
+	_refresh_readout({})
 
 
 func _return_instant(part: Node3D) -> void:
@@ -220,6 +231,73 @@ func _toggle_fullscreen() -> void:
 		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
 
 
+# ── 读数面板 ────────────────────────────────────────────────
+
+func _refresh_readout(part_data: Dictionary) -> void:
+	if _readout == null:
+		return
+
+	var build := BASE_BUILD.duplicate()
+	var title := "基础装配"
+	if not part_data.is_empty():
+		build.merge(part_data.get("values", {}), true)
+		title = "预览：" + str(part_data.get("label", "零件"))
+
+	var result := Ballistics.solve(build, _balance)
+	var velocity := float(result["muzzle_velocity_fps"])
+	var cycle := float(result["cycle_index"])
+	var clock := float(result["ejection_clock"])
+	var moa := float(result["group_moa"])
+	var recoil := float(result["recoil_velocity_fps"])
+	var warnings: Array = result["warnings"]
+
+	var lines: Array[String] = []
+	lines.append("[color=#c9a227]%s[/color]" % title)
+	lines.append("初速   [b]%.0f[/b] fps" % velocity)
+	lines.append("循环   [b]%.2f[/b]  %s" % [cycle, _cycle_label(cycle)])
+	lines.append("抛壳   [b]%.1f[/b] 点  %s" % [clock, _clock_label(clock)])
+	lines.append("精度   [b]%.2f[/b] MOA" % moa)
+	lines.append("后坐   [b]%.2f[/b] fps" % recoil)
+
+	if warnings.is_empty():
+		lines.append("[color=#7fbf7f]状态正常[/color]")
+	else:
+		for warning in warnings:
+			lines.append("[color=#ff8866]⚠ %s[/color]" % _warning_label(str(warning)))
+
+	_readout.text = "\n".join(lines)
+
+
+func _cycle_label(cycle: float) -> String:
+	if cycle > 1.30:
+		return "[color=#ff8866]过气[/color]"
+	if cycle < 0.70:
+		return "[color=#66aaff]欠气[/color]"
+	return "[color=#7fbf7f]正常[/color]"
+
+
+func _clock_label(clock: float) -> String:
+	if clock < 2.0:
+		return "[color=#ff8866]偏前[/color]"
+	if clock > 4.0:
+		return "[color=#66aaff]偏后[/color]"
+	return "[color=#7fbf7f]正常[/color]"
+
+
+func _warning_label(code: String) -> String:
+	match code:
+		"OVERGASSED":
+			return "导气过量：抛壳过猛、后坐增大"
+		"UNDERGASSED":
+			return "导气不足：抛壳无力、可能卡壳"
+		"POOR_PRECISION":
+			return "精度不足：弹着群过大"
+		"INVALID_INPUT":
+			return "装配参数非法"
+		_:
+			return code
+
+
 # ── 场景搭建 ────────────────────────────────────────────────
 
 func _build_environment() -> void:
@@ -258,24 +336,50 @@ func _build_workbench() -> void:
 		_add_box(bench_pos + offset, Vector3(0.09, 0.9, 0.09), Color(0.22, 0.21, 0.19))
 
 	_add_box(Vector3(0.0, 1.65, -3.72), Vector3(3.0, 1.1, 0.06), Color(0.30, 0.28, 0.25))
-	for i in range(5):
-		var x := -1.1 + i * 0.55
-		_add_box(Vector3(x, 1.75, -3.66), Vector3(0.06, 0.42, 0.03), Color(0.19, 0.18, 0.16))
 
 
 func _build_parts() -> void:
-	# 全部占位件。真实部件会从 data/parts/*.json 加载。
 	var steel := Color(0.42, 0.42, 0.44)
 	var polymer := Color(0.26, 0.27, 0.24)
 	var brass := Color(0.72, 0.58, 0.24)
+	var dark := Color(0.20, 0.20, 0.22)
 
-	_spawn_part("机匣", Vector3(-0.10, 0.0, -2.45), Vector3(0.62, 0.09, 0.10), steel)
-	_spawn_part("枪管", Vector3(0.55, 0.0, -2.30), Vector3(0.46, 0.04, 0.05), steel)
-	_spawn_part("枪托", Vector3(-0.75, 0.0, -2.72), Vector3(0.28, 0.11, 0.08), polymer)
-	_spawn_part("弹匣", Vector3(0.22, 0.0, -2.92), Vector3(0.06, 0.14, 0.05), polymer)
-	_spawn_part("瞄具", Vector3(-0.42, 0.0, -2.90), Vector3(0.19, 0.06, 0.06), steel)
-	_spawn_part("枪机", Vector3(0.85, 0.0, -2.85), Vector3(0.17, 0.04, 0.04), steel)
-	_spawn_part("弹壳", Vector3(1.05, 0.0, -2.35), Vector3(0.05, 0.05, 0.05), brass)
+	var row_a := -2.30
+	var row_b := -2.90
+
+	_spawn_part("短枪管", Vector3(-1.05, 0.0, row_a), Vector3(0.28, 0.05, 0.05), steel, {
+		"label": "短枪管 254mm",
+		"values": {"barrel_length_mm": 254.0, "barrel_quality": 0.85},
+	})
+	_spawn_part("长枪管", Vector3(-0.35, 0.0, row_a), Vector3(0.50, 0.05, 0.05), steel, {
+		"label": "长枪管 610mm",
+		"values": {"barrel_length_mm": 610.0, "barrel_quality": 0.85},
+	})
+	_spawn_part("劣质枪管", Vector3(0.35, 0.0, row_a), Vector3(0.40, 0.05, 0.05), dark, {
+		"label": "劣质枪管（锈市翻新）",
+		"values": {"barrel_length_mm": 406.0, "barrel_quality": 0.30},
+	})
+	_spawn_part("消音器", Vector3(1.05, 0.0, row_a), Vector3(0.22, 0.07, 0.07), dark, {
+		"label": "土制消音器",
+		"values": {"suppressor": true},
+	})
+
+	_spawn_part("轻缓冲", Vector3(-1.05, 0.0, row_b), Vector3(0.10, 0.10, 0.10), polymer, {
+		"label": "轻缓冲 60g",
+		"values": {"buffer_mass_g": 60.0},
+	})
+	_spawn_part("重缓冲", Vector3(-0.35, 0.0, row_b), Vector3(0.13, 0.13, 0.13), polymer, {
+		"label": "重缓冲 160g",
+		"values": {"buffer_mass_g": 160.0},
+	})
+	_spawn_part("竞赛扳机", Vector3(0.35, 0.0, row_b), Vector3(0.12, 0.05, 0.08), brass, {
+		"label": "竞赛扳机 1200g",
+		"values": {"trigger_weight_g": 1200.0},
+	})
+	_spawn_part("军规扳机", Vector3(1.05, 0.0, row_b), Vector3(0.12, 0.05, 0.08), steel, {
+		"label": "军规扳机 3500g",
+		"values": {"trigger_weight_g": 3500.0},
+	})
 
 
 func _build_lights() -> void:
@@ -322,10 +426,29 @@ func _build_hud() -> void:
 
 	var hint := Label.new()
 	hint.text = "左键单击零件拿起  ·  按住左键拖动旋转  ·  右键放下  ·  F11 全屏"
-	hint.position = Vector2(24, 22)
+	hint.position = Vector2(24, 20)
 	hint.add_theme_color_override("font_color", Color(0.88, 0.84, 0.76))
-	hint.add_theme_font_size_override("font_size", 15)
+	hint.add_theme_font_size_override("font_size", 14)
 	layer.add_child(hint)
+
+	var panel := PanelContainer.new()
+	panel.position = Vector2(686, 52)
+	panel.custom_minimum_size = Vector2(250, 0)
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.07, 0.07, 0.08, 0.85)
+	style.border_color = Color(0.35, 0.31, 0.24)
+	style.set_border_width_all(1)
+	style.set_content_margin_all(12)
+	panel.add_theme_stylebox_override("panel", style)
+	layer.add_child(panel)
+
+	_readout = RichTextLabel.new()
+	_readout.bbcode_enabled = true
+	_readout.fit_content = true
+	_readout.scroll_active = false
+	_readout.add_theme_font_size_override("normal_font_size", 15)
+	_readout.add_theme_color_override("default_color", Color(0.85, 0.83, 0.78))
+	panel.add_child(_readout)
 
 
 # ── 工具函数 ────────────────────────────────────────────────
@@ -334,7 +457,8 @@ func _spawn_part(
 	label: String,
 	position: Vector3,
 	size: Vector3,
-	color: Color
+	color: Color,
+	part_data: Dictionary = {}
 ) -> StaticBody3D:
 	var body := StaticBody3D.new()
 	body.name = label
@@ -362,6 +486,7 @@ func _spawn_part(
 	add_child(body)
 
 	body.set_meta("size", size)
+	body.set_meta("part_data", part_data)
 	body.set_meta("bench_transform", body.global_transform)
 	return body
 
