@@ -30,6 +30,8 @@ func _initialize() -> void:
 	_test_recoil_scales()
 	_test_outputs_are_finite()
 	_test_warnings_fire()
+	_test_blowback_has_no_gas_warnings()
+	_test_pistol_overrides()
 
 	print("")
 	if _failed == 0:
@@ -191,7 +193,42 @@ func _test_warnings_fire() -> void:
 	_check("正常配置无警告", (normal["warnings"] as Array).is_empty(), str(normal["warnings"]))
 
 
+func _test_blowback_has_no_gas_warnings() -> void:
+	print("\n[自由枪机不产生导气警告]")
+	var r := _solve(_pistol_gun())
+	var cycle := float(r["cycle_index"])
+	var warnings: Array = r["warnings"]
+
+	_check("自由枪机循环指数为 1.0", absf(cycle - 1.0) < 0.001, "%.3f" % cycle)
+	_check("自由枪机不报 OVERGASSED", not warnings.has("OVERGASSED"), str(warnings))
+	_check("自由枪机不报 UNDERGASSED", not warnings.has("UNDERGASSED"), str(warnings))
+
+
+func _test_pistol_overrides() -> void:
+	print("\n[枪械参数覆盖全局默认值]")
+	var r := _solve(_pistol_gun())
+	var velocity := float(r["muzzle_velocity_fps"])
+	var moa := float(r["group_moa"])
+
+	_check("9mm 手枪初速在 1000–1300 fps", velocity > 1000.0 and velocity < 1300.0, "%.0f" % velocity)
+	_check("手枪 MOA 高于步枪基线", moa > 3.0, "%.2f" % moa)
+
+
 # ── 工具 ────────────────────────────────────────────────────
+
+func _pistol_gun() -> Dictionary:
+	return {
+		"action": "blowback",
+		"barrel_length_mm": 114.0,
+		"barrel_quality": 0.88,
+		"trigger_weight_g": 2500.0,
+		"mount_rigidity": 0.9,
+		"total_mass_g": 830.0,
+		"velocity_base_fps": 950.0,
+		"velocity_gain_per_mm": 1.6,
+		"velocity_saturation_mm": 300.0,
+		"ammo_base_moa": 3.0,
+	}
 
 func _base_gun(overrides := {}) -> Dictionary:
 	var gun := {
