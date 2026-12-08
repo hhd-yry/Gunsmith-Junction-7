@@ -85,11 +85,15 @@ func _unhandled_input(event: InputEvent) -> void:
 		var motion := event as InputEventMouseMotion
 		if _pressed and motion.relative.length() > 1.0:
 			_press_moved = true
-		if _held != null:
+		# 只有按住左键时才旋转——鼠标悬停不应该转动零件
+		if _held != null and _pressed:
 			_spin(motion.relative)
 
 
-## 区分「单击」和「按住拖动」：只有原地单击才切换拿起/放下状态。
+## 区分「单击」和「按住拖动」：
+##   - 单击 = 拿起 / 换一个零件
+##   - 拖动 = 只旋转，不改变拿起状态
+##   - 放下统一走右键（或空格 / Esc）
 func _on_left_release() -> void:
 	if not _pressed:
 		return
@@ -99,11 +103,8 @@ func _on_left_release() -> void:
 		_press_target = null
 		return
 
-	if _held == null:
-		if _press_target != null:
-			_pick_up(_press_target)
-	else:
-		_put_back()
+	if _press_target != null and _press_target != _held:
+		_pick_up(_press_target)
 
 	_press_target = null
 
@@ -320,7 +321,7 @@ func _build_hud() -> void:
 	add_child(layer)
 
 	var hint := Label.new()
-	hint.text = "左键单击零件拿起  ·  按住拖动旋转  ·  再单击或空格放回  ·  F11 全屏"
+	hint.text = "左键单击零件拿起  ·  按住左键拖动旋转  ·  右键放下  ·  F11 全屏"
 	hint.position = Vector2(24, 22)
 	hint.add_theme_color_override("font_color", Color(0.88, 0.84, 0.76))
 	hint.add_theme_font_size_override("font_size", 15)
