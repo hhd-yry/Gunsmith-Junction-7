@@ -1,23 +1,25 @@
 {
   "_comment": "所有可调数值集中在这里。脚本里禁止写魔法数字。",
-  "version": 1,
+  "version": 2,
 
   "ballistics": {
-    "_comment": "求解器常量。初速随枪管长度增长并饱和。",
+    "_comment": "初速随枪管长度增长，超过饱和点后增益骤降。",
     "velocity_base_fps": 2200,
     "velocity_gain_per_mm": 1.35,
     "velocity_saturation_mm": 620,
+    "velocity_saturation_factor": 0.15,
     "velocity_noise_fps": 9.0
   },
 
   "gas": {
-    "_comment": "循环指数 = 气量 / 缓冲质量。1.0 为理想。",
+    "_comment": "循环指数 = 气量 / 缓冲质量比。1.0 为理想；>1.3 过气，<0.7 欠气。",
     "gas_port_reference_mm": 178,
-    "gas_length_penalty_per_100mm": 0.18,
     "suppressor_gas_bonus": 0.35,
     "buffer_mass_reference_g": 95,
     "ejection_clock_center": 3.0,
-    "ejection_clock_per_cycle_unit": 4.0
+    "ejection_clock_per_cycle_unit": 4.0,
+    "overgassed_threshold": 1.30,
+    "undergassed_threshold": 0.70
   },
 
   "precision": {
@@ -25,7 +27,15 @@
     "ammo_base_moa": 1.1,
     "barrel_quality_term_moa": 2.4,
     "mount_rigidity_term_moa": 1.2,
-    "trigger_weight_penalty_moa_per_kg": 0.35
+    "trigger_weight_penalty_moa_per_kg": 0.35,
+    "poor_precision_threshold_moa": 3.0
+  },
+
+  "ammo": {
+    "_comment": "默认弹药参数，用于后坐计算（动量守恒）。",
+    "bullet_mass_g": 3.4,
+    "charge_mass_g": 1.5,
+    "gas_velocity_fps": 4000
   },
 
   "economy": {

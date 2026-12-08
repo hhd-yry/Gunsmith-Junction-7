@@ -43,9 +43,28 @@
 git clone https://github.com/hhd-yry/Gunsmith-Junction-7.git
 ```
 
-用 Godot 打开 `game/project.godot`。
+用 Godot 打开 `game/project.godot`，按 F5 运行。
 
-> `game/` 目录尚未建立，结构见 [docs/PLAN.md §4.2](docs/PLAN.md)。
+> 操作：左键单击零件拿起 · 按住左键拖动旋转 · 右键放下 · F11 全屏
+
+### 运行求解器测试
+
+```bash
+godot --headless --path game --script res://tests/run_tests.gd
+```
+
+退出码 `0` = 全部通过。求解器是纯函数，不依赖渲染，可在任何机器上无头运行。
+
+---
+
+## 当前进度
+
+| 里程碑 | 状态 |
+|---|---|
+| M0 交互验证 | ✅ 固定视角 + 零件拾取检视 |
+| M1 模拟核心 | 🚧 求解器 v0.1 完成（初速 / 循环 / 抛壳时钟 / 精度 / 后坐） |
+| M2 经济闭环 | ⬜ 未开始 |
+| M3 叙事层 | ⬜ 未开始 |
 
 ---
 
