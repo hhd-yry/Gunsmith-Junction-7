@@ -45,6 +45,8 @@ var _busy := false
 var _hovered: Node3D = null
 var _readout: RichTextLabel
 var _message: Label
+var _info_panel: PanelContainer
+var _info_label: RichTextLabel
 
 
 func _ready() -> void:
@@ -71,49 +73,49 @@ func _pistol_slots() -> Array:
 		{
 			"id": "grip", "label": "握把",
 			"pos": Vector3(-0.048, -0.055, 0.0), "size": Vector3(0.034, 0.085, 0.028),
-			"color": Color(0.24, 0.25, 0.23), "mass_g": 60.0, "values": {},
+			"color": Color(0.31, 0.26, 0.19), "mass_g": 60.0, "values": {},
 		},
 		{
 			"id": "frame", "label": "套筒座",
 			"pos": Vector3(0.0, 0.0, 0.0), "size": Vector3(0.14, 0.032, 0.026),
-			"color": Color(0.30, 0.30, 0.31), "mass_g": 180.0, "values": {},
+			"color": Color(0.39, 0.39, 0.41), "mass_g": 180.0, "values": {},
 		},
 		{
 			"id": "trigger", "label": "扳机组",
 			"pos": Vector3(-0.008, -0.030, 0.0), "size": Vector3(0.026, 0.026, 0.014),
-			"color": Color(0.20, 0.20, 0.22), "mass_g": 45.0,
+			"color": Color(0.17, 0.21, 0.30), "mass_g": 45.0,
 			"values": {"trigger_weight_g": 2500.0},
 		},
 		{
 			"id": "barrel", "label": "枪管",
 			"pos": Vector3(0.050, 0.020, 0.0), "size": Vector3(0.105, 0.018, 0.018),
-			"color": Color(0.42, 0.42, 0.44), "mass_g": 130.0,
+			"color": Color(0.56, 0.56, 0.59), "mass_g": 130.0,
 			"values": {"barrel_length_mm": 114.0, "barrel_quality": 0.88},
 		},
 		{
 			"id": "recoil_spring", "label": "复进簧",
 			"pos": Vector3(0.048, 0.002, 0.0), "size": Vector3(0.078, 0.012, 0.012),
-			"color": Color(0.62, 0.55, 0.36), "mass_g": 25.0, "values": {},
+			"color": Color(0.74, 0.60, 0.26), "mass_g": 25.0, "values": {},
 		},
 		{
 			"id": "slide", "label": "套筒",
 			"pos": Vector3(0.030, 0.040, 0.0), "size": Vector3(0.195, 0.030, 0.028),
-			"color": Color(0.36, 0.36, 0.38), "mass_g": 280.0, "values": {},
+			"color": Color(0.30, 0.33, 0.36), "mass_g": 280.0, "values": {},
 		},
 		{
 			"id": "firing_pin", "label": "击针",
 			"pos": Vector3(-0.040, 0.040, 0.0), "size": Vector3(0.048, 0.008, 0.008),
-			"color": Color(0.58, 0.58, 0.60), "mass_g": 12.0, "values": {},
+			"color": Color(0.78, 0.78, 0.81), "mass_g": 12.0, "values": {},
 		},
 		{
 			"id": "extractor", "label": "抽壳钩",
 			"pos": Vector3(0.110, 0.040, 0.012), "size": Vector3(0.020, 0.010, 0.006),
-			"color": Color(0.58, 0.58, 0.60), "mass_g": 10.0, "values": {},
+			"color": Color(0.62, 0.44, 0.26), "mass_g": 10.0, "values": {},
 		},
 		{
 			"id": "magazine", "label": "弹匣",
 			"pos": Vector3(-0.048, -0.075, 0.0), "size": Vector3(0.026, 0.080, 0.020),
-			"color": Color(0.22, 0.23, 0.21), "mass_g": 90.0, "values": {},
+			"color": Color(0.24, 0.31, 0.24), "mass_g": 90.0, "values": {},
 		},
 	]
 
@@ -158,6 +160,7 @@ func _unhandled_input(event: InputEvent) -> void:
 func _try_place(part: Node3D) -> void:
 	if _busy or _complete:
 		return
+	_show_info(part)
 	var slot: Dictionary = part.get_meta("slot")
 	var expected: Dictionary = _slots[_current_index]
 	if slot.id != expected.id:
@@ -191,9 +194,6 @@ func _place(part: Node3D, index: int) -> void:
 
 func _finish_place(part: Node3D, index: int) -> void:
 	part.collision_layer = 0
-	var label := part.get_node_or_null("Label") as Label3D
-	if label != null:
-		label.visible = false
 	_ghost_nodes[index].visible = false
 	_current_index += 1
 	_busy = false
@@ -223,9 +223,6 @@ func _undo() -> void:
 
 func _finish_undo(part: Node3D, index: int) -> void:
 	part.collision_layer = 1
-	var label := part.get_node_or_null("Label") as Label3D
-	if label != null:
-		label.visible = true
 	_ghost_nodes[index].visible = true
 	_busy = false
 	_refresh_all()
@@ -345,6 +342,58 @@ func _refresh_message() -> void:
 func _set_message(text: String) -> void:
 	if _message != null:
 		_message.text = text
+
+
+## 点击零件后，在它旁边弹出一个小面板显示名称与属性。
+func _show_info(part: Node3D) -> void:
+	if _info_panel == null or _info_label == null:
+		return
+	var slot: Dictionary = part.get_meta("slot")
+	var values: Dictionary = slot.get("values", {})
+
+	var lines: Array[String] = []
+	lines.append("[color=#c9a227]%s[/color]" % str(slot.label))
+	lines.append("质量   [b]%d[/b] g" % int(slot.get("mass_g", 0)))
+	for key in values:
+		lines.append("%s  [b]%s[/b]" % [
+			_value_label(str(key)),
+			_format_value(str(key), values[key]),
+		])
+	_info_label.text = "\n".join(lines)
+
+	_info_panel.visible = true
+	_info_panel.reset_size()
+
+	var screen := _camera.unproject_position(part.global_position)
+	var viewport_size := get_viewport().get_visible_rect().size
+	var pos := screen + Vector2(70.0, -60.0)
+	pos.x = clampf(pos.x, 8.0, viewport_size.x - _info_panel.size.x - 8.0)
+	pos.y = clampf(pos.y, 8.0, viewport_size.y - _info_panel.size.y - 8.0)
+	_info_panel.position = pos
+
+
+func _value_label(key: String) -> String:
+	match key:
+		"barrel_length_mm":
+			return "枪管长度"
+		"barrel_quality":
+			return "枪管品质"
+		"trigger_weight_g":
+			return "扳机力"
+		_:
+			return key
+
+
+func _format_value(key: String, value) -> String:
+	match key:
+		"barrel_length_mm":
+			return "%d mm" % int(value)
+		"barrel_quality":
+			return "%.2f" % float(value)
+		"trigger_weight_g":
+			return "%d g" % int(value)
+		_:
+			return str(value)
 
 
 # ── 场景搭建 ────────────────────────────────────────────────
@@ -478,7 +527,7 @@ func _build_hud() -> void:
 	add_child(layer)
 
 	var hint := Label.new()
-	hint.text = "左键点击零件装入框架  ·  右键撤销上一步  ·  F11 全屏"
+	hint.text = "左键点击方块查看信息并装入框架  ·  右键撤销上一步  ·  F11 全屏"
 	hint.position = Vector2(24, 20)
 	hint.add_theme_color_override("font_color", Color(0.88, 0.84, 0.76))
 	hint.add_theme_font_size_override("font_size", 14)
@@ -509,6 +558,25 @@ func _build_hud() -> void:
 	_message.add_theme_font_size_override("font_size", 15)
 	layer.add_child(_message)
 
+	_info_panel = PanelContainer.new()
+	_info_panel.visible = false
+	_info_panel.custom_minimum_size = Vector2(170, 0)
+	var info_style := StyleBoxFlat.new()
+	info_style.bg_color = Color(0.06, 0.06, 0.07, 0.94)
+	info_style.border_color = Color(0.55, 0.45, 0.25)
+	info_style.set_border_width_all(1)
+	info_style.set_content_margin_all(10)
+	_info_panel.add_theme_stylebox_override("panel", info_style)
+	layer.add_child(_info_panel)
+
+	_info_label = RichTextLabel.new()
+	_info_label.bbcode_enabled = true
+	_info_label.fit_content = true
+	_info_label.scroll_active = false
+	_info_label.add_theme_font_size_override("normal_font_size", 14)
+	_info_label.add_theme_color_override("default_color", Color(0.88, 0.86, 0.80))
+	_info_panel.add_child(_info_label)
+
 
 # ── 工具函数 ────────────────────────────────────────────────
 
@@ -516,11 +584,16 @@ func _slot_world_pos(slot: Dictionary) -> Vector3:
 	return _template_origin + _template_basis * (slot.pos * TEMPLATE_SCALE)
 
 
-## 台面上的展示尺寸：把最大边归一到 0.10 米，保证可点击
+## 台面上的展示尺寸：整体放大 2.4 倍，并夹在 0.06–0.20 米之间。
+## 保持真实比例——枪管就是长条，弹匣就是方块。
 func _display_size(real: Vector3) -> Vector3:
-	var largest := maxf(real.x, maxf(real.y, real.z))
-	var k := clampf(0.10 / maxf(largest, 0.001), 0.7, 2.2)
-	return real * k
+	var scaled := real * 2.4
+	var largest := maxf(scaled.x, maxf(scaled.y, scaled.z))
+	if largest > 0.20:
+		scaled *= 0.20 / largest
+	elif largest < 0.06:
+		scaled *= 0.06 / maxf(largest, 0.001)
+	return scaled
 
 
 func _spawn_part(slot: Dictionary, position: Vector3, display: Vector3) -> StaticBody3D:
@@ -546,18 +619,6 @@ func _spawn_part(slot: Dictionary, position: Vector3, display: Vector3) -> Stati
 	shape.size = display
 	collision.shape = shape
 	body.add_child(collision)
-
-	var label := Label3D.new()
-	label.name = "Label"
-	label.text = str(slot.label)
-	label.font_size = 32
-	label.pixel_size = 0.0055
-	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	label.outline_size = 10
-	label.outline_modulate = Color(0.04, 0.04, 0.05)
-	label.modulate = Color(0.93, 0.91, 0.84)
-	label.position = Vector3(0.0, display.y * 0.5 + 0.055, 0.0)
-	body.add_child(label)
 
 	add_child(body)
 
