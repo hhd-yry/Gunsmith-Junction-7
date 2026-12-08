@@ -101,8 +101,8 @@ func _pistol_slots() -> Array:
 	return [
 		{
 			"id": "grip", "label": "握把",
-			"pos": Vector3(-0.048, -0.055, 0.0), "size": Vector3(0.034, 0.085, 0.028),
-			"color": Color(0.31, 0.26, 0.19), "mass_g": 60.0, "values": {},
+			"pos": Vector3(-0.048, -0.047, 0.0), "size": Vector3(0.034, 0.076, 0.028),
+			"color": Color(0.31, 0.26, 0.19), "mass_g": 55.0, "values": {},
 		},
 		{
 			"id": "frame", "label": "套筒座",
@@ -143,8 +143,8 @@ func _pistol_slots() -> Array:
 		},
 		{
 			"id": "magazine", "label": "弹匣",
-			"pos": Vector3(-0.048, -0.075, 0.0), "size": Vector3(0.026, 0.080, 0.020),
-			"color": Color(0.24, 0.31, 0.24), "mass_g": 90.0, "values": {},
+			"pos": Vector3(-0.048, -0.050, 0.0), "size": Vector3(0.026, 0.070, 0.020),
+			"color": Color(0.24, 0.31, 0.24), "mass_g": 80.0, "values": {},
 		},
 	]
 
