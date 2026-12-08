@@ -429,7 +429,13 @@ func _finish_place(part: Node3D, index: int) -> void:
 	if _current_index >= _slots.size():
 		_complete = true
 		_set_message("装配完成 —— 按 T 交枪")
+		_schedule_finish_focus()
 	_refresh_all()
+
+
+## 装配完成后自动把整枪转成侧视检视态，让玩家看清成品
+func _schedule_finish_focus() -> void:
+	get_tree().create_timer(0.7).timeout.connect(_finish_focus)
 
 
 func _undo() -> void:
@@ -459,18 +465,10 @@ func _finish_undo(part: Node3D, index: int) -> void:
 
 func _reject(part: Node3D, text: String) -> void:
 	_set_message(text)
-	var mesh_instance := part.get_node_or_null("Mesh") as MeshInstance3D
-	if mesh_instance == null or mesh_instance.mesh == null:
-		return
-	var material := mesh_instance.mesh.material as StandardMaterial3D
-	if material == null:
-		return
-	material.emission_enabled = true
-	material.emission = Color(1.0, 0.25, 0.15)
-	material.emission_energy_multiplier = 1.4
+	_set_all_emission(part, Color(1.0, 0.25, 0.15), 1.4, true)
 	var tween := create_tween()
 	tween.tween_interval(0.25)
-	tween.tween_callback(_clear_reject.bind(material))
+	tween.tween_callback(_set_all_emission.bind(part, Color(1.0, 0.25, 0.15), 1.4, false))
 
 
 func _clear_reject(material: StandardMaterial3D) -> void:
@@ -582,15 +580,7 @@ func _pick_anything() -> Node3D:
 func _set_highlight(node: Node3D, enabled: bool) -> void:
 	if node == null:
 		return
-	var mesh_instance := node.get_node_or_null("Mesh") as MeshInstance3D
-	if mesh_instance == null or mesh_instance.mesh == null:
-		return
-	var material := mesh_instance.mesh.material as StandardMaterial3D
-	if material == null:
-		return
-	material.emission_enabled = enabled
-	material.emission = HIGHLIGHT_COLOR
-	material.emission_energy_multiplier = 0.45
+	_set_all_emission(node, HIGHLIGHT_COLOR, 0.45, enabled)
 
 
 func _toggle_fullscreen() -> void:
@@ -816,7 +806,13 @@ func _debug_autofill() -> void:
 	_current_index = _slots.size()
 	_complete = true
 	_hovered = null
+	_schedule_finish_focus()
 	_refresh_all()
+
+
+func _finish_focus() -> void:
+	if _mode == Mode.IDLE and _complete:
+		_enter_frame_focus()
 
 
 func _refresh_message() -> void:
@@ -1143,18 +1139,42 @@ func _spawn_part(slot: Dictionary, position: Vector3, display: Vector3) -> Stati
 	body.name = str(slot.id)
 	body.position = Vector3(position.x, BENCH_TOP_Y + display.y * 0.5 + 0.005, position.z)
 
-	var mesh_instance := MeshInstance3D.new()
-	mesh_instance.name = "Mesh"
-	var box := BoxMesh.new()
-	box.size = display
-	var material := StandardMaterial3D.new()
-	material.albedo_color = slot.get("color", Color(0.4, 0.4, 0.4))
-	material.roughness = 0.55
-	material.metallic = 0.3
-	material.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
-	box.material = material
-	mesh_instance.mesh = box
-	body.add_child(mesh_instance)
+	# 模型按真实尺寸建模（1 单位 = 1 米）。台面上放大到 display，
+	# 装入框架时 body 再乘 (slot.size * TEMPLATE_SCALE / display)，
+	# 两级缩放相乘正好等于 TEMPLATE_SCALE。
+	var slot_size: Vector3 = slot.size
+	var scale_factor := Vector3(
+		display.x / maxf(slot_size.x, 0.0001),
+		display.y / maxf(slot_size.y, 0.0001),
+		display.z / maxf(slot_size.z, 0.0001)
+	)
+
+	var holder := Node3D.new()
+	holder.name = "Model"
+	holder.scale = scale_factor
+	body.add_child(holder)
+
+	var model_path := "res://art/models/%s.glb" % str(slot.id)
+	var loaded := false
+	if ResourceLoader.exists(model_path):
+		var packed := load(model_path) as PackedScene
+		if packed != null:
+			holder.add_child(packed.instantiate())
+			loaded = true
+
+	if not loaded:
+		# 尚未交付的部件退回占位方块
+		var mesh_instance := MeshInstance3D.new()
+		var box := BoxMesh.new()
+		box.size = slot_size
+		var material := StandardMaterial3D.new()
+		material.albedo_color = slot.get("color", Color(0.4, 0.4, 0.4))
+		material.roughness = 0.55
+		material.metallic = 0.3
+		material.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+		box.material = material
+		mesh_instance.mesh = box
+		holder.add_child(mesh_instance)
 
 	var collision := CollisionShape3D.new()
 	var shape := BoxShape3D.new()
@@ -1164,10 +1184,75 @@ func _spawn_part(slot: Dictionary, position: Vector3, display: Vector3) -> Stati
 
 	add_child(body)
 
+	_prepare_part_materials(body)
+
 	body.set_meta("slot", slot)
 	body.set_meta("display_size", display)
 	body.set_meta("bench_transform", body.global_transform)
 	return body
+
+
+## 临时调色：把交付模型的材质压暗、降金属度。
+## 交付件目前用的还是占位色（偏亮、金属度 0.35），在工位强光下会发白；
+## 等贴图阶段由建模方最终确定后，这里会删掉。
+const PART_TINT := 0.28
+const PART_METALLIC := 0.12
+const PART_ROUGHNESS := 0.64
+
+
+func _prepare_part_materials(root: Node) -> void:
+	var tinted := 0
+	for mesh_instance in _collect_meshes(root):
+		if mesh_instance.mesh == null:
+			continue
+		for surface in mesh_instance.mesh.get_surface_count():
+			var source := mesh_instance.mesh.surface_get_material(surface)
+			if source == null:
+				continue
+			var material := source.duplicate() as StandardMaterial3D
+			if material == null:
+				push_warning("[tint] 材质不是 StandardMaterial3D：" + source.get_class())
+				continue
+			material.albedo_color = Color(
+				material.albedo_color.r * PART_TINT,
+				material.albedo_color.g * PART_TINT,
+				material.albedo_color.b * PART_TINT,
+				material.albedo_color.a
+			)
+			material.metallic = PART_METALLIC
+			material.roughness = PART_ROUGHNESS
+			material.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+			mesh_instance.set_surface_override_material(surface, material)
+			tinted += 1
+
+
+## 递归收集节点下所有 MeshInstance3D（.glb 实例通常是多层嵌套）
+func _collect_meshes(root: Node) -> Array[MeshInstance3D]:
+	var out: Array[MeshInstance3D] = []
+	if root is MeshInstance3D:
+		out.append(root as MeshInstance3D)
+	for child in root.get_children():
+		out.append_array(_collect_meshes(child))
+	return out
+
+
+## 设置部件所有表面的自发光（悬停高亮 / 错误反馈）。
+## 先把材质复制成 surface override，避免污染共享的模型材质资源。
+func _set_all_emission(root: Node, color: Color, energy: float, enabled: bool) -> void:
+	for mesh_instance in _collect_meshes(root):
+		if mesh_instance.mesh == null:
+			continue
+		for surface in mesh_instance.mesh.get_surface_count():
+			var material := mesh_instance.get_surface_override_material(surface) as StandardMaterial3D
+			if material == null:
+				var source := mesh_instance.mesh.surface_get_material(surface) as StandardMaterial3D
+				if source == null:
+					continue
+				material = source.duplicate() as StandardMaterial3D
+				mesh_instance.set_surface_override_material(surface, material)
+			material.emission_enabled = enabled
+			material.emission = color
+			material.emission_energy_multiplier = energy
 
 
 func _add_box(position: Vector3, size: Vector3, color: Color) -> MeshInstance3D:

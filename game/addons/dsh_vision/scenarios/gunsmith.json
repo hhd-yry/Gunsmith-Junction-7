@@ -6,9 +6,9 @@
     { "wait": 30 },
     { "shot": "01_idle" },
 
-    { "mouse": [700, 310] },
-    { "wait": 10 },
-    { "shot": "02_hover_trigger" },
+    { "_comment": "悬停已交付的握把模型", "mouse": [245, 315] },
+    { "wait": 12 },
+    { "shot": "02_hover_grip" },
 
     { "key_down": "F" },
     { "wait": 3 },
@@ -21,8 +21,8 @@
     { "key_up": "F" },
     { "wait": 30 },
 
-    { "mouse": [245, 310] },
-    { "wait": 8 },
+    { "mouse": [245, 315] },
+    { "wait": 10 },
     { "press": "left" },
     { "wait": 4 },
     { "mouse": [443, 175] },
@@ -32,24 +32,11 @@
     { "wait": 34 },
     { "shot": "05_placed" },
 
-    { "mouse": [480, 140] },
-    { "wait": 8 },
-    { "key_down": "F" },
-    { "wait": 3 },
-    { "key_up": "F" },
-    { "wait": 30 },
-    { "shot": "06_gun_focus" },
-
-    { "key_down": "F" },
-    { "wait": 3 },
-    { "key_up": "F" },
-    { "wait": 24 },
-
     { "_comment": "调试快捷键 P：一次性装完剩余零件", "key_down": "P" },
     { "wait": 3 },
     { "key_up": "P" },
     { "mouse": [120, 470] },
-    { "wait": 30 },
+    { "wait": 90 },
     { "shot": "07_assembled" },
 
     { "_comment": "T：交付验收", "key_down": "T" },
