@@ -16,10 +16,12 @@ const TEMPLATE_LIFT := 0.20
 const PLACE_TIME := 0.28
 const BENCH_TOP_Y := 0.95
 const HIGHLIGHT_COLOR := Color(1.0, 0.78, 0.32)
-const GUN_INSPECT_DISTANCE := 0.95
-const GUN_INSPECT_SCALE := 1.7
+const GUN_INSPECT_DISTANCE := 1.30
+const GUN_INSPECT_SCALE := 1.2
 const GUN_INSPECT_TIME := 0.25
 const GUN_ROTATE_SENSITIVITY := 0.007
+const HELD_DISTANCE := 1.05
+const SLOT_SNAP_PIXELS := 110.0
 
 ## 手枪的基础参数：自由枪机、手枪弹、精度基线比步枪差
 const PISTOL_BASE := {
@@ -47,6 +49,7 @@ var _gun_tween: Tween = null
 var _pressed := false
 var _press_moved := false
 var _press_target: Node3D = null
+var _held_part: Node3D = null
 var _slots: Array = []
 var _ghost_nodes: Array[MeshInstance3D] = []
 var _ghost_materials: Array[StandardMaterial3D] = []
@@ -135,6 +138,11 @@ func _pistol_slots() -> Array:
 # ── 交互 ───────────────────────────────────────────────────
 
 func _physics_process(_delta: float) -> void:
+	# 手上的零件跟着鼠标走
+	if _held_part != null:
+		_held_part.global_position = _held_world_position()
+		return
+
 	var hit := _raycast_part()
 	if hit == _hovered:
 		return
@@ -155,34 +163,50 @@ func _unhandled_input(event: InputEvent) -> void:
 		if key.keycode == KEY_F11:
 			_toggle_fullscreen()
 		elif key.keycode == KEY_ESCAPE:
-			_undo()
+			_cancel_action()
 		return
 
 	if event is InputEventMouseButton:
 		var button := event as InputEventMouseButton
 		if button.button_index == MOUSE_BUTTON_RIGHT:
 			if button.pressed:
-				if _inspecting:
-					_exit_inspect()
-				else:
-					_undo()
+				_cancel_action()
 			return
 		if button.button_index != MOUSE_BUTTON_LEFT:
 			return
 		if button.pressed:
 			_pressed = true
 			_press_moved = false
-			_press_target = _raycast_part()
+			if _inspecting or _held_part != null:
+				return
+			var target := _raycast_part()
+			if target == _gun_body:
+				_press_target = _gun_body
+			elif target != null:
+				_grab_part(target)
 		else:
 			_on_left_release()
 		return
 
 	if event is InputEventMouseMotion:
 		var motion := event as InputEventMouseMotion
-		if _pressed and motion.relative.length() > 1.0:
+		if motion.relative.length() > 1.0:
 			_press_moved = true
 		if _inspecting and _pressed:
 			_spin_gun(motion.relative)
+
+
+## 右键 / Esc：按当前状态取消——放下检视、放回零件、或拆下最后一个零件
+func _cancel_action() -> void:
+	if _inspecting:
+		_exit_inspect()
+	elif _held_part != null:
+		var part := _held_part
+		_held_part = null
+		_return_part(part)
+		_set_message("")
+	else:
+		_undo()
 
 
 func _on_left_release() -> void:
@@ -190,28 +214,74 @@ func _on_left_release() -> void:
 		return
 	_pressed = false
 
-	if _press_moved:
-		_press_target = null
+	# 手上拿着零件：松手就是"放下"，落在正确槽位就装入
+	if _held_part != null:
+		_try_install(_held_part)
 		return
 
-	if _press_target == _gun_body:
+	# 点框架：没拖动才算"拿起检视"
+	if not _press_moved and _press_target == _gun_body:
 		_toggle_inspect()
-	elif _press_target != null:
-		_try_place(_press_target)
 
 	_press_target = null
 
 
-func _try_place(part: Node3D) -> void:
-	if _busy or _complete:
-		return
+func _grab_part(part: Node3D) -> void:
+	_held_part = part
+	part.collision_layer = 0
+	_set_highlight(part, true)
 	_show_info(part)
-	var slot: Dictionary = part.get_meta("slot")
-	var expected: Dictionary = _slots[_current_index]
-	if slot.id != expected.id:
-		_reject(part, "顺序不对：下一步应该装「%s」" % expected.label)
+	_hovered = null
+	_set_message("拖到框架对应位置松手装入  ·  右键取消")
+
+
+func _held_world_position() -> Vector3:
+	var mouse := get_viewport().get_mouse_position()
+	var origin := _camera.project_ray_origin(mouse)
+	var normal := _camera.project_ray_normal(mouse)
+	return origin + normal * HELD_DISTANCE
+
+
+func _try_install(part: Node3D) -> void:
+	var index := _nearest_slot_index()
+	_held_part = null
+	_set_highlight(part, false)
+	_set_message("")
+
+	if index == -1:
+		_return_part(part)
 		return
-	_place(part, _current_index)
+	if index != _current_index:
+		_return_part(part)
+		_reject(part, "顺序不对：下一步应该装「%s」" % _slots[_current_index].label)
+		return
+	_place(part, index)
+
+
+## 鼠标离哪个未装槽位最近（屏幕空间）；超出吸附距离返回 -1
+func _nearest_slot_index() -> int:
+	var mouse := get_viewport().get_mouse_position()
+	var best := -1
+	var best_distance := SLOT_SNAP_PIXELS
+	for i in _slots.size():
+		if i < _current_index:
+			continue
+		var screen := _camera.unproject_position(_ghost_nodes[i].global_position)
+		var distance := screen.distance_to(mouse)
+		if distance < best_distance:
+			best_distance = distance
+			best = i
+	return best
+
+
+func _return_part(part: Node3D) -> void:
+	_set_highlight(part, false)
+	part.reparent(self, true)
+	part.collision_layer = 1
+	var bench_transform: Transform3D = part.get_meta("bench_transform")
+	var tween := create_tween()
+	tween.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	tween.tween_property(part, "global_transform", bench_transform, PLACE_TIME)
 
 
 func _place(part: Node3D, index: int) -> void:
@@ -663,7 +733,7 @@ func _build_hud() -> void:
 	add_child(layer)
 
 	var hint := Label.new()
-	hint.text = "左键点方块：看信息并装入框架  ·  点框架：拿起整把枪  ·  右键：撤销 / 放下  ·  F11 全屏"
+	hint.text = "左键按住方块 → 拖到框架上松手装入  ·  点框架拿起检视  ·  右键：拆下 / 放下  ·  F11 全屏"
 	hint.position = Vector2(24, 20)
 	hint.add_theme_color_override("font_color", Color(0.88, 0.84, 0.76))
 	hint.add_theme_font_size_override("font_size", 14)
