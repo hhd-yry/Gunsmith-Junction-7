@@ -1,14 +1,10 @@
 ; Engine configuration file.
-; Gunsmith Junction-7
+; It's best edited using the editor UI and not directly,
+; since the parameters that go here are not all obvious.
 ;
-; 渲染风格：写实像素风（Realistic Pixel）
-;   - 内部分辨率 960x540
-;   - 窗口默认也是 960x540（1:1，像素不会被缩放糊掉）
-;   - 拉伸时整数倍放大，不会出现半像素
-;   - 按 F11 可切换全屏
-;
-; 注意：本机屏幕是 1280x720，可用高度只有 672，
-;       窗口高度不要超过 640，否则会被任务栏挡住。
+; Format:
+;   [section] ; section goes between []
+;   param=value ; assign values to parameters
 
 config_version=5
 
@@ -27,10 +23,3 @@ window/size/window_width_override=960
 window/size/window_height_override=540
 window/stretch/mode="viewport"
 window/stretch/scale_mode="integer"
-
-[rendering]
-
-renderer/rendering_method="forward_plus"
-anti_aliasing/quality/msaa_3d=0
-anti_aliasing/quality/screen_space_aa=0
-textures/default_filters/use_nearest_mipmap_filter=false

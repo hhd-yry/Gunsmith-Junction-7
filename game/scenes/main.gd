@@ -22,6 +22,9 @@ var _camera: Camera3D
 var _hovered: Node3D = null
 var _held: Node3D = null
 var _active_tween: Tween = null
+var _pressed := false
+var _press_moved := false
+var _press_target: Node3D = null
 
 
 func _ready() -> void:
@@ -58,30 +61,51 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 		if key.keycode == KEY_F11:
 			_toggle_fullscreen()
-		elif key.keycode == KEY_ESCAPE:
+		elif key.keycode == KEY_ESCAPE or key.keycode == KEY_SPACE:
 			_put_back()
 		return
 
 	if event is InputEventMouseButton:
 		var button := event as InputEventMouseButton
-		if not button.pressed:
-			return
 		if button.button_index == MOUSE_BUTTON_RIGHT:
-			_put_back()
-		elif button.button_index == MOUSE_BUTTON_LEFT:
-			_handle_click()
+			if button.pressed:
+				_put_back()
+			return
+		if button.button_index != MOUSE_BUTTON_LEFT:
+			return
+		if button.pressed:
+			_pressed = true
+			_press_moved = false
+			_press_target = _raycast_part()
+		else:
+			_on_left_release()
 		return
 
-	if event is InputEventMouseMotion and _held != null:
-		_spin((event as InputEventMouseMotion).relative)
+	if event is InputEventMouseMotion:
+		var motion := event as InputEventMouseMotion
+		if _pressed and motion.relative.length() > 1.0:
+			_press_moved = true
+		if _held != null:
+			_spin(motion.relative)
 
 
-func _handle_click() -> void:
-	var target := _raycast_part()
-	if target == null or target == _held:
+## 区分「单击」和「按住拖动」：只有原地单击才切换拿起/放下状态。
+func _on_left_release() -> void:
+	if not _pressed:
+		return
+	_pressed = false
+
+	if _press_moved:
+		_press_target = null
+		return
+
+	if _held == null:
+		if _press_target != null:
+			_pick_up(_press_target)
+	else:
 		_put_back()
-		return
-	_pick_up(target)
+
+	_press_target = null
 
 
 func _pick_up(target: Node3D) -> void:
@@ -124,6 +148,17 @@ func _kill_tween() -> void:
 	_active_tween = null
 
 
+## 拖动开始时若零件还在飞入途中，直接落到检视位，避免和补间打架。
+func _snap_to_inspect() -> void:
+	if _held == null:
+		return
+	if _active_tween == null or not _active_tween.is_valid():
+		return
+	_kill_tween()
+	var anchor := _inspect_transform(_held)
+	_held.global_transform = Transform3D(_held.global_transform.basis, anchor.origin)
+
+
 func _inspect_transform(node: Node3D) -> Transform3D:
 	var size: Vector3 = node.get_meta("size", Vector3(0.3, 0.3, 0.3))
 	var largest := maxf(size.x, maxf(size.y, size.z))
@@ -138,7 +173,7 @@ func _inspect_transform(node: Node3D) -> Transform3D:
 
 
 func _spin(relative: Vector2) -> void:
-	_kill_tween()
+	_snap_to_inspect()
 	var cam_basis := _camera.global_transform.basis
 	var rotation := (
 		Basis(cam_basis.y, relative.x * ROTATE_SENSITIVITY)
@@ -285,7 +320,7 @@ func _build_hud() -> void:
 	add_child(layer)
 
 	var hint := Label.new()
-	hint.text = "左键点击零件拿起  ·  拖动旋转  ·  再点一次放回  ·  F11 全屏"
+	hint.text = "左键单击零件拿起  ·  按住拖动旋转  ·  再单击或空格放回  ·  F11 全屏"
 	hint.position = Vector2(24, 22)
 	hint.add_theme_color_override("font_color", Color(0.88, 0.84, 0.76))
 	hint.add_theme_font_size_override("font_size", 15)
