@@ -1,14 +1,19 @@
 extends Node3D
-## M0 灰盒场景：固定视角工位 + 零件拾取旋转观察。
+## M0 灰盒场景：俯视工位 + 零件拾取检视。
 ##
-## 设计约束（已确认）：
-##   - 不做角色移动，摄像机固定。玩家不出工坊。
-##   - 交互只有一种：鼠标左键按住零件 → 拖动旋转观察 → 松开归位。
+## 交互模型（已确认）：
+##   - 左键点击零件 → 零件飞到镜头前，进入检视状态
+##   - 按住拖动     → 旋转检视
+##   - 再点一次 / 点空白 / 右键 / Esc → 放回台面
+##   - 松手不会放回，方便反复观察
 ##
 ## 本文件不包含任何模拟逻辑——求解器在 sim/ 下，与场景无关。
 
-const ROTATE_SENSITIVITY := 0.012
-const PICK_LIFT := 0.05
+const ROTATE_SENSITIVITY := 0.006
+const INSPECT_DISTANCE_FACTOR := 2.2
+const INSPECT_DISTANCE_MIN := 0.30
+const INSPECT_DISTANCE_MAX := 1.40
+const INSPECT_TIME := 0.16
 const HIGHLIGHT_ENERGY := 0.45
 const HIGHLIGHT_COLOR := Color(1.0, 0.78, 0.32)
 const BENCH_TOP_Y := 0.95
@@ -16,8 +21,7 @@ const BENCH_TOP_Y := 0.95
 var _camera: Camera3D
 var _hovered: Node3D = null
 var _held: Node3D = null
-var _held_origin: Transform3D
-var _dragging := false
+var _active_tween: Tween = null
 
 
 func _ready() -> void:
@@ -34,7 +38,7 @@ func _ready() -> void:
 # ── 交互 ───────────────────────────────────────────────────
 
 func _physics_process(_delta: float) -> void:
-	if _dragging:
+	if _held != null:
 		return
 	var hit := _raycast_part()
 	if hit == _hovered:
@@ -50,53 +54,91 @@ func _physics_process(_delta: float) -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey:
 		var key := event as InputEventKey
-		if key.pressed and not key.echo and key.keycode == KEY_F11:
-			_toggle_fullscreen()
+		if not key.pressed or key.echo:
 			return
-	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
-		if event.pressed:
-			_try_pick()
-		else:
-			_release()
-	elif event is InputEventMouseMotion and _dragging and _held != null:
-		var motion := event as InputEventMouseMotion
-		_spin(motion.relative)
-
-
-func _toggle_fullscreen() -> void:
-	var mode := DisplayServer.window_get_mode()
-	if mode == DisplayServer.WINDOW_MODE_FULLSCREEN:
-		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
-	else:
-		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
-
-
-func _try_pick() -> void:
-	var target := _raycast_part()
-	if target == null:
+		if key.keycode == KEY_F11:
+			_toggle_fullscreen()
+		elif key.keycode == KEY_ESCAPE:
+			_put_back()
 		return
+
+	if event is InputEventMouseButton:
+		var button := event as InputEventMouseButton
+		if not button.pressed:
+			return
+		if button.button_index == MOUSE_BUTTON_RIGHT:
+			_put_back()
+		elif button.button_index == MOUSE_BUTTON_LEFT:
+			_handle_click()
+		return
+
+	if event is InputEventMouseMotion and _held != null:
+		_spin((event as InputEventMouseMotion).relative)
+
+
+func _handle_click() -> void:
+	var target := _raycast_part()
+	if target == null or target == _held:
+		_put_back()
+		return
+	_pick_up(target)
+
+
+func _pick_up(target: Node3D) -> void:
+	if _held != null:
+		_return_instant(_held)
 	_held = target
-	_held_origin = target.global_transform
-	_dragging = true
 	_set_highlight(_held, false)
+	_hovered = null
 	Input.set_default_cursor_shape(Input.CURSOR_DRAG)
 
-	# 轻微抬起，读起来像"拿起来了"
-	var lifted := _held_origin
-	lifted.origin.y += PICK_LIFT
-	_held.global_transform = lifted
+	var target_transform := _inspect_transform(_held)
+	_animate_to(_held, target_transform)
 
 
-func _release() -> void:
+func _put_back() -> void:
 	if _held == null:
 		return
-	_held.global_transform = _held_origin
+	var part := _held
 	_held = null
-	_dragging = false
 	Input.set_default_cursor_shape(Input.CURSOR_ARROW)
+	var bench_transform: Transform3D = part.get_meta("bench_transform")
+	_animate_to(part, bench_transform)
+
+
+func _return_instant(part: Node3D) -> void:
+	_kill_tween()
+	part.global_transform = part.get_meta("bench_transform")
+
+
+func _animate_to(node: Node3D, target: Transform3D) -> void:
+	_kill_tween()
+	_active_tween = create_tween()
+	_active_tween.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	_active_tween.tween_property(node, "global_transform", target, INSPECT_TIME)
+
+
+func _kill_tween() -> void:
+	if _active_tween != null and _active_tween.is_valid():
+		_active_tween.kill()
+	_active_tween = null
+
+
+func _inspect_transform(node: Node3D) -> Transform3D:
+	var size: Vector3 = node.get_meta("size", Vector3(0.3, 0.3, 0.3))
+	var largest := maxf(size.x, maxf(size.y, size.z))
+	var distance := clampf(
+		largest * INSPECT_DISTANCE_FACTOR,
+		INSPECT_DISTANCE_MIN,
+		INSPECT_DISTANCE_MAX
+	)
+	var cam := _camera.global_transform
+	var forward := -cam.basis.z
+	return Transform3D(node.global_transform.basis, cam.origin + forward * distance)
 
 
 func _spin(relative: Vector2) -> void:
+	_kill_tween()
 	var cam_basis := _camera.global_transform.basis
 	var rotation := (
 		Basis(cam_basis.y, relative.x * ROTATE_SENSITIVITY)
@@ -132,6 +174,14 @@ func _set_highlight(node: Node3D, enabled: bool) -> void:
 	material.emission_enabled = enabled
 	material.emission = HIGHLIGHT_COLOR
 	material.emission_energy_multiplier = HIGHLIGHT_ENERGY
+
+
+func _toggle_fullscreen() -> void:
+	var mode := DisplayServer.window_get_mode()
+	if mode == DisplayServer.WINDOW_MODE_FULLSCREEN:
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
+	else:
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
 
 
 # ── 场景搭建 ────────────────────────────────────────────────
@@ -171,9 +221,7 @@ func _build_workbench() -> void:
 	]:
 		_add_box(bench_pos + offset, Vector3(0.09, 0.9, 0.09), Color(0.22, 0.21, 0.19))
 
-	# 台后工具墙
 	_add_box(Vector3(0.0, 1.65, -3.72), Vector3(3.0, 1.1, 0.06), Color(0.30, 0.28, 0.25))
-	# 墙上的工具剪影（纯占位）
 	for i in range(5):
 		var x := -1.1 + i * 0.55
 		_add_box(Vector3(x, 1.75, -3.66), Vector3(0.06, 0.42, 0.03), Color(0.19, 0.18, 0.16))
@@ -197,14 +245,14 @@ func _build_parts() -> void:
 func _build_lights() -> void:
 	var key := DirectionalLight3D.new()
 	key.name = "KeyLight"
-	key.rotation_degrees = Vector3(-58.0, -35.0, 0.0)
+	key.rotation_degrees = Vector3(-62.0, -35.0, 0.0)
 	key.light_energy = 1.7
 	key.shadow_enabled = true
 	add_child(key)
 
 	var bench_lamp := OmniLight3D.new()
 	bench_lamp.name = "BenchLamp"
-	bench_lamp.position = Vector3(0.0, 2.5, -2.45)
+	bench_lamp.position = Vector3(0.0, 2.45, -2.45)
 	bench_lamp.light_energy = 3.4
 	bench_lamp.light_color = Color(1.0, 0.94, 0.84)
 	bench_lamp.omni_range = 7.5
@@ -221,13 +269,14 @@ func _build_lights() -> void:
 
 
 func _build_camera() -> void:
+	# 俯视工作台：约 60° 俯角，保留一点透视，不是垂直俯视
 	_camera = Camera3D.new()
 	_camera.name = "WorkbenchCamera"
-	_camera.position = Vector3(0.0, 1.52, -1.12)
-	_camera.fov = 68.0
+	_camera.position = Vector3(0.0, 2.60, -1.60)
+	_camera.fov = 55.0
 	_camera.near = 0.05
 	add_child(_camera)
-	_camera.look_at(Vector3(0.0, 0.92, -2.55), Vector3.UP)
+	_camera.look_at(Vector3(0.0, 0.95, -2.55), Vector3.UP)
 
 
 func _build_hud() -> void:
@@ -236,10 +285,10 @@ func _build_hud() -> void:
 	add_child(layer)
 
 	var hint := Label.new()
-	hint.text = "左键按住零件拖动旋转  ·  松开归位  ·  F11 全屏"
+	hint.text = "左键点击零件拿起  ·  拖动旋转  ·  再点一次放回  ·  F11 全屏"
 	hint.position = Vector2(24, 22)
 	hint.add_theme_color_override("font_color", Color(0.88, 0.84, 0.76))
-	hint.add_theme_font_size_override("font_size", 16)
+	hint.add_theme_font_size_override("font_size", 15)
 	layer.add_child(hint)
 
 
@@ -275,6 +324,9 @@ func _spawn_part(
 	body.add_child(collision)
 
 	add_child(body)
+
+	body.set_meta("size", size)
+	body.set_meta("bench_transform", body.global_transform)
 	return body
 
 
