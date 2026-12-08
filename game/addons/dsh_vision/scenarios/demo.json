@@ -1,0 +1,29 @@
+{
+  "_comment": "示例场景脚本。把 scene 改成你自己的主场景路径即可。",
+  "scene": "res://scenes/main.tscn",
+
+  "steps": [
+    { "wait": 30 },
+    { "shot": "01_idle" },
+
+    { "mouse": [480, 300] },
+    { "wait": 10 },
+    { "shot": "02_hover" },
+
+    { "key_down": "F" },
+    { "wait": 2 },
+    { "key_up": "F" },
+    { "wait": 30 },
+    { "shot": "03_after_key" },
+
+    { "press": "left" },
+    { "wait": 3 },
+    { "mouse": [520, 260] },
+    { "wait": 6 },
+    { "release": "left" },
+    { "wait": 30 },
+    { "shot": "04_after_drag" },
+
+    { "quit": true }
+  ]
+}

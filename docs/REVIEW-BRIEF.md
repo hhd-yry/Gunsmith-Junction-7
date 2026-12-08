@@ -37,14 +37,21 @@ godot --headless --path game --quit-after 90
 ### 自动化截图（验证画面与交互）
 
 ```bash
-godot --path game res://tests/capture_runner.tscn
+godot --path game res://addons/dsh_vision/capture_runner.tscn \
+      -- --scenario=res://addons/dsh_vision/scenarios/gunsmith.json --out=res://shots
 ```
 
-会**弹出一个 960×540 窗口几秒**，用脚本驱动一段固定交互序列
-（悬停 → F 检视 → 拖拽装入 → 整枪检视），把每一步截图到仓库根目录 `shots/`
+会**弹出一个 960×540 窗口约 10 秒**，用 JSON 脚本驱动一段固定交互序列
+（悬停 → F 检视 → 拖拽装入 → 整枪检视），把每一步截图到 `game/shots/`
 （已 gitignore）。这是没有人工试玩时唯一能验证画面布局与交互是否生效的手段。
 
-> `main.gd` 里的 `_debug_mouse` 就是给这个夹具用的：设置后覆盖真实鼠标位置，
+夹具来自独立仓库 [DSH-plugin](https://github.com/hhd-yry/DSH-plugin)，
+通用、不绑定本项目。步骤类型见该仓库的 `docs/scenario-format.md`。
+
+**坐标是硬编码的**（基于 960×540 视口）。改动布局后，先看 `01_idle.png`
+重新校准 `scenarios/gunsmith.json` 里的坐标。
+
+> `main.gd` 里的 `_debug_mouse` 就是给夹具用的：设置后覆盖真实鼠标位置，
 > 从而能在不移动系统光标的情况下驱动射线拾取。生产逻辑不受影响。
 
 ---

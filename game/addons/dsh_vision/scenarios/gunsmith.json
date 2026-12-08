@@ -1,0 +1,51 @@
+{
+  "_comment": "枪械师模拟器的视觉回归场景。坐标基于 960x540 视口；改动布局后需要重新对照 01_idle.png 校准。",
+  "scene": "res://scenes/main.tscn",
+
+  "steps": [
+    { "wait": 30 },
+    { "shot": "01_idle" },
+
+    { "mouse": [700, 310] },
+    { "wait": 10 },
+    { "shot": "02_hover_trigger" },
+
+    { "key_down": "F" },
+    { "wait": 3 },
+    { "key_up": "F" },
+    { "wait": 30 },
+    { "shot": "03_part_focus" },
+
+    { "key_down": "F" },
+    { "wait": 3 },
+    { "key_up": "F" },
+    { "wait": 30 },
+
+    { "mouse": [245, 310] },
+    { "wait": 8 },
+    { "press": "left" },
+    { "wait": 4 },
+    { "mouse": [443, 175] },
+    { "wait": 8 },
+    { "shot": "04_dragging" },
+    { "release": "left" },
+    { "wait": 34 },
+    { "shot": "05_placed" },
+
+    { "mouse": [480, 140] },
+    { "wait": 8 },
+    { "key_down": "F" },
+    { "wait": 3 },
+    { "key_up": "F" },
+    { "wait": 30 },
+    { "shot": "06_gun_focus" },
+
+    { "key_down": "F" },
+    { "wait": 3 },
+    { "key_up": "F" },
+    { "wait": 24 },
+    { "shot": "07_back_to_idle" },
+
+    { "quit": true }
+  ]
+}
