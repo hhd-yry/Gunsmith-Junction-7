@@ -123,7 +123,7 @@ func _pistol_slots() -> Array:
 		},
 		{
 			"id": "recoil_spring", "label": "复进簧",
-			"pos": Vector3(0.048, 0.002, 0.0), "size": Vector3(0.078, 0.012, 0.012),
+			"pos": Vector3(0.030, 0.002, 0.0), "size": Vector3(0.078, 0.012, 0.012),
 			"color": Color(0.74, 0.60, 0.26), "mass_g": 25.0, "values": {},
 		},
 		{

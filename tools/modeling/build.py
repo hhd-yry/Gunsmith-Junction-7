@@ -258,8 +258,107 @@ def build_magazine() -> Mesh:
     return m
 
 
+SPRING_TURNS = 8.0          # 圈数
+SPRING_COIL_R = 4.85        # 中心线半径（毫米）
+SPRING_WIRE_R = 1.15        # 钢丝半径（毫米）
+SPRING_RINGS_PER_TURN = 8   # 每圈采样环数
+SPRING_SIDES = 6            # 截面边数
+SPRING_SPAN = 75.8          # 中心线在 X 方向的跨度
+
+
+def build_recoil_spring() -> Mesh:
+    """复进簧：螺旋弹簧。包围盒 78 × 12 × 12 mm。
+
+    沿螺旋中心线放样一根圆截面的钢丝。截面坐标系取「径向 × 切向」，保证每环都垂直于中心线。
+    """
+    m = Mesh()
+    steps = int(round(SPRING_TURNS * SPRING_RINGS_PER_TURN))
+    rings = []
+    for i in range(steps + 1):
+        frac = i / steps
+        ang = 2 * math.pi * SPRING_TURNS * frac
+        c, s = math.cos(ang), math.sin(ang)
+        x = -SPRING_SPAN / 2 + SPRING_SPAN * frac
+        centre = np.array([x, SPRING_COIL_R * c, SPRING_COIL_R * s])
+
+        # 中心线切向：d/dt (x, R cos, R sin)
+        dx = SPRING_SPAN / steps
+        dtheta = 2 * math.pi * SPRING_TURNS / steps
+        tangent = np.array([dx, -SPRING_COIL_R * s * dtheta, SPRING_COIL_R * c * dtheta])
+        tangent /= np.linalg.norm(tangent)
+
+        radial = np.array([0.0, c, s])          # 与切向正交
+        normal = np.cross(tangent, radial)
+        normal /= np.linalg.norm(normal)
+
+        ring = []
+        for j in range(SPRING_SIDES):
+            phi = 2 * math.pi * j / SPRING_SIDES
+            p = centre + SPRING_WIRE_R * (math.cos(phi) * radial + math.sin(phi) * normal)
+            ring.append((float(p[0]), float(p[1]), float(p[2])))
+        rings.append(ring)
+
+    ring_sequence(m, rings)
+    return m
+
+
+def build_firing_pin() -> Mesh:
+    """击针：细长杆 + 尾部法兰 + 前端尖。包围盒 48 × 8 × 8 mm。"""
+    m = Mesh()
+    add_lathe(m, [
+        (-24.0, 0.0),      # 尾端轴心
+        (-24.0, 3.6),      # 尾端面
+        (-23.2, 4.0),      # 尾端倒角
+        (-19.0, 4.0),      # 法兰外圆
+        (-19.0, 2.3),      # 法兰前端面
+        (-17.2, 2.3),
+        (-15.5, 1.75),     # 收成杆身
+        (14.0, 1.75),      # 杆身
+        (21.0, 1.1),       # 锥形过渡
+        (23.0, 0.85),      # 针尖段
+        (24.0, 0.85),      # 前端面
+        (24.0, 0.0),       # 前端轴心
+    ], segments=20)
+    return m
+
+
+def extractor_section(x: float) -> list[tuple[float, float, float]]:
+    """抽壳钩在 x 处的截面（YZ 平面的 8 点倒角矩形）。
+
+    尾座最厚、中段收窄、前端抬起成钩。x 在过渡处用密集采样做出台阶。
+    """
+    if x <= -6.0:                          # 尾座：枢轴部分
+        y0, y1, hz, c = -5.0, 4.0, 3.0, 0.8
+    elif x <= -4.8:                        # 台阶收窄
+        t = (x + 6.0) / 1.2
+        y0, y1, hz, c = -5.0 + 2.5 * t, 4.0 - 1.5 * t, 3.0 - 1.0 * t, 0.8
+    elif x <= 2.0:                         # 中段
+        y0, y1, hz, c = -2.5, 2.5, 2.0, 0.5
+    elif x <= 3.2:                         # 前钩抬起
+        t = (x - 2.0) / 1.2
+        y0, y1, hz, c = -2.5, 2.5 + 2.5 * t, 2.0, 0.5
+    else:                                  # 前钩
+        y0, y1, hz, c = -2.5, 5.0, 2.0, 0.5
+    pts = [
+        (y0 + c, -hz), (y1 - c, -hz), (y1, -hz + c), (y1, hz - c),
+        (y1 - c, hz), (y0 + c, hz), (y0, hz - c), (y0, -hz + c),
+    ]
+    return [(x, y, z) for y, z in pts]
+
+
+def build_extractor() -> Mesh:
+    """抽壳钩：尾座 + 中段 + 前端抬起的钩。包围盒 20 × 10 × 6 mm。"""
+    xs = [-10.0, -9.4, -8.2, -7.0, -6.4, -6.0, -5.4, -4.8, -4.0,
+          -2.6, -1.2, 0.2, 1.4, 2.0, 2.6, 3.2, 4.0, 5.2, 6.6,
+          8.0, 9.2, 9.8, 10.0]
+    m = Mesh()
+    ring_sequence(m, [extractor_section(x) for x in xs])
+    return m
+
+
 PARTS = {"barrel": build_barrel, "slide": build_slide, "frame": build_frame, "grip": build_grip,
-         "magazine": build_magazine}
+         "magazine": build_magazine, "recoil_spring": build_recoil_spring,
+         "firing_pin": build_firing_pin, "extractor": build_extractor}
 
 # 特征探针：(说明, 起点, 方向, 取哪个轴的坐标, 设计值)，坐标为装配坐标毫米
 PROBES = {
@@ -309,6 +408,23 @@ PROBES = {
         ("顶部装弹口底", (-48, 100, 0), (0, -1, 0), 1, MAG_SLOT[3]),
         ("顶面", (-48, 100, 6), (0, -1, 0), 1, MAG_BODY[4]),
     ],
+    "recoil_spring": [],
+    "firing_pin": [
+        ("针尖端面", (100, 0, 0), (-1, 0, 0), 0, 24.0),
+        ("尾端面", (-100, 0, 0), (1, 0, 0), 0, -24.0),
+        ("法兰外圆", (-21, 100, 0), (0, -1, 0), 1, 4.0),
+        ("杆身直径", (0, 100, 0), (0, -1, 0), 1, 1.75),
+        ("针尖直径", (23, 100, 0), (0, -1, 0), 1, 0.85),
+    ],
+    "extractor": [
+        ("尾座顶面", (-8, 100, 0), (0, -1, 0), 1, 4.0),
+        ("中段顶面", (0, 100, 0), (0, -1, 0), 1, 2.5),
+        ("前钩顶面", (8, 100, 0), (0, -1, 0), 1, 5.0),
+        ("底面", (0, -100, 0), (0, 1, 0), 1, -2.5),
+        ("前端面", (100, 0, 0), (-1, 0, 0), 0, 10.0),
+        ("后端面", (-100, 0, 0), (1, 0, 0), 0, -10.0),
+        ("尾座侧面", (-8, 0, 100), (0, 0, -1), 2, 3.0),
+    ],
 }
 
 # 预览图第三个面板的视角
@@ -318,6 +434,9 @@ THIRD = {
     "frame": ("front", "前端视（从 +X 看）"),
     "grip": ("bottom", "仰视（从 −Y 看，底板槽开口）"),
     "magazine": ("front", "前端视（从 +X 看）"),
+    "recoil_spring": ("front", "端视（从 +X 看，看螺旋圈）"),
+    "firing_pin": ("front", "端视（从 +X 看，看针尖）"),
+    "extractor": ("top", "俯视（从 +Y 看，看钩形）"),
 }
 
 

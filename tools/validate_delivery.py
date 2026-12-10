@@ -25,7 +25,7 @@ SPEC = {
     "frame":         {"cn": "套筒座",   "size": (140, 32, 26),  "offset": (0, 0, 0)},
     "trigger":       {"cn": "扳机组",   "size": (26, 26, 14),   "offset": (-8, -30, 0)},
     "barrel":        {"cn": "枪管",     "size": (105, 18, 18),  "offset": (50, 20, 0)},
-    "recoil_spring": {"cn": "复进簧",   "size": (78, 12, 12),   "offset": (48, 2, 0)},
+    "recoil_spring": {"cn": "复进簧",   "size": (78, 12, 12),   "offset": (30, 2, 0)},
     "slide":         {"cn": "套筒",     "size": (195, 30, 28),  "offset": (30, 40, 0)},
     "firing_pin":    {"cn": "击针",     "size": (48, 8, 8),     "offset": (-40, 40, 0)},
     "extractor":     {"cn": "抽壳钩",   "size": (20, 10, 6),    "offset": (110, 40, 12)},
