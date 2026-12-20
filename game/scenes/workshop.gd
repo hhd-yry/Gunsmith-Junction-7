@@ -48,6 +48,8 @@ func _resume() -> String:
 		if previous.is_empty():
 			return ""
 		source = Storage.new(previous)
+		if save_path == Storage.DEFAULT_PATH and not source.has_data():
+			source = Storage.new(Storage.LEGACY_PATH)
 	if not source.has_data():
 		return ""
 	var fallback := false
@@ -89,7 +91,7 @@ func _open(tab: String, notice := "") -> void:
 	_page = tab
 	if shift.book.settled and tab in ["shop", "stock"]:
 		_page = "ledger"
-	if shift.campaign.day == 0 and tab in ["radio", "standing"]:
+	if shift.campaign.day == 0 and tab in ["radio", "standing", "finish"]:
 		_page = "ledger"
 		notice = "下一单开启《回程票》后可查看电台和声望。"
 	if _save_problem:
@@ -98,7 +100,12 @@ func _open(tab: String, notice := "") -> void:
 
 
 func _to_bench() -> void:
-	terminal.hide()
+	terminal.leave()
+	if _page == "finish":
+		# 待预览视口释放，再建立工位，两个场景不会同时占用模型资源。
+		await get_tree().process_frame
+		if terminal.visible:
+			return
 	# 从真实库存重建，不复用已切换批次的碰撞体或过期检测信息。
 	bench = Bench.instantiate()
 	bench.shift = shift
@@ -114,7 +121,7 @@ func _trade(kind: String, id: String = "") -> void:
 	if not terminal.visible:
 		return
 	match kind:
-		"shop", "stock", "ledger", "radio", "standing":
+		"shop", "stock", "ledger", "radio", "standing", "finish":
 			_open(kind)
 			return
 		"next":
@@ -157,9 +164,14 @@ func _trade(kind: String, id: String = "") -> void:
 func _on_submission(accepted: bool, feedback: String) -> void:
 	_persist()
 	if accepted:
-		_open("ledger", "交付通过，报酬已入账。未用的库存会保留到下一单。")
+		var notice := "交付通过，报酬已入账。未用的库存会保留到下一单。"
+		if shift.book.studio != null:
+			var bill = shift.book.studio
+			notice = "交付通过   ·   委托 %d  +  零件 %d  +  定制 %d   /   工费 −%d" % [
+				bill.term.get("price", bill.base_reward), bill.premium, bill.craft.bonus, bill.craft.fee]
+		_open("ledger", notice)
 	else:
-		_open("stock", feedback + "。回收或换货后只需重装末件。")
+		_open("stock", feedback + "。请更换该批次或改用客户供料。")
 
 
 func _navigate(destination: String) -> void:
@@ -170,7 +182,7 @@ func _navigate(destination: String) -> void:
 			_next()
 		else:
 			bench._deliver()
-	elif destination in ["shop", "stock", "ledger", "radio", "standing"]:
+	elif destination in ["shop", "stock", "ledger", "radio", "standing", "finish"]:
 		_open(destination)
 
 
@@ -185,12 +197,23 @@ func _next() -> void:
 func _input(event: InputEvent) -> void:
 	if not event is InputEventKey or not event.pressed or event.echo:
 		return
+	if terminal.visible and terminal.bidding:
+		if event.keycode == KEY_ESCAPE:
+			terminal.cancel_bid()
+			get_viewport().set_input_as_handled()
+		return
+	var field := get_viewport().gui_get_focus_owner()
+	if terminal.visible and field is LineEdit:
+		if event.keycode == KEY_ESCAPE:
+			field.release_focus()
+			get_viewport().set_input_as_handled()
+		return
 	if terminal.visible and terminal.confirming:
 		if event.keycode == KEY_ESCAPE:
 			_open("ledger")
 			get_viewport().set_input_as_handled()
 		return
-	var tab: String = {KEY_B: "shop", KEY_I: "stock", KEY_L: "ledger", KEY_J: "radio", KEY_K: "standing"}.get(event.keycode, "")
+	var tab: String = {KEY_B: "shop", KEY_I: "stock", KEY_L: "ledger", KEY_J: "radio", KEY_K: "standing", KEY_C: "finish"}.get(event.keycode, "")
 	if not tab.is_empty():
 		if terminal.visible:
 			_open(tab)

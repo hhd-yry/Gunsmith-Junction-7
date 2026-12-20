@@ -1,6 +1,6 @@
 extends SceneTree
 ## 经营场景端到端测试。点击真实控件和三维碰撞体，仅用独立的临时档。
-## 带图形运行时可加 -- --shots 生成实际游玩截图到 user://workshop-shots。
+## 带图形运行时可加 -- --shots 生成实际游玩截图到 user://studio-shots。
 
 const Scene := preload("res://scenes/workshop.tscn")
 const Session := preload("res://sim/workshop_session.gd")
@@ -30,7 +30,7 @@ func _check(condition: bool, label: String) -> void:
 func _shot(title: String) -> void:
 	if not capture:
 		return
-	var folder := ProjectSettings.globalize_path("user://campaign-shots")
+	var folder := ProjectSettings.globalize_path("user://studio-shots")
 	DirAccess.make_dir_recursive_absolute(folder)
 	await _frames(6)
 	RenderingServer.force_draw()
@@ -118,7 +118,12 @@ func _watchdog() -> void:
 
 
 func _run() -> void:
-	create_timer(70.0).timeout.connect(_watchdog)
+	create_timer(120.0).timeout.connect(_watchdog)
+	if "--studio-only" in OS.get_cmdline_user_args():
+		await _start()
+		await _studio_route()
+		await _shutdown()
+		return
 	await _start()
 	_check(game.terminal.visible and game._page == "shop" and game.shift.book.balance == 1200, "开局采购")
 	_check(not FileAccess.file_exists(path), "浏览不写档")
@@ -358,6 +363,122 @@ func _run() -> void:
 	await _start()
 	_check(game.shift.campaign.day == 7 and game.shift.book.balance == carried and game.shift.order.customer == "霍尔上尉", "自由经营优先接到高声望阵营工单")
 	await _shot("14-free")
+	await _click("ledger")
+	await _click("ask_restart")
+	await _click("restart")
+	await _studio_route()
+	await _shutdown()
+
+
+func _type(id: String, content: String) -> void:
+	var box := game.terminal.find_child(id, true, false) as LineEdit
+	if not box:
+		_check(false, "未显示输入框 " + id)
+		return
+	box.grab_focus()
+	box.select_all()
+	for i in content.length():
+		var input := InputEventKey.new()
+		input.unicode = content.unicode_at(i)
+		input.pressed = true
+		root.push_input(input, true)
+	_check(box.text == content, "键盘填写 " + id)
+	await _frames(3)
+
+
+func _bid(value: String) -> void:
+	await _type("bid_input", value)
+	await _click("submit_bid")
+
+
+func _studio_route() -> void:
+	await _shot("15-new-shop")
+	_check(game.shift.book.offers().size() == 9, "三种货源和三类零件")
+	await _click("negotiate_A-001")
+	await _bid("520")
+	_check(game.shift.book.offers()[0].price == 611 and game.shift.book.balance == 1200, "商家还价不扣款")
+	await _shot("16-counter")
+	await _start()
+	await _click("negotiate_A-001")
+	await _bid("590")
+	_check(game.shift.book.offers()[0].price == 590 and game.shift.book.offers()[0].deal.count == 2, "继续谈价并议定")
+	await _click("close_bid")
+	await _click("negotiate_client")
+	await _bid("1100")
+	await _bid("950")
+	_check(game.shift.order.reward == 950 and game.shift.book.studio.term.closed, "顾客接受酬金")
+	await _shot("17-client")
+	await _key(KEY_ESCAPE)
+	_check(not game.terminal.bidding and game._page == "shop", "退出议价留在原页")
+	await _click("buy_A-001")
+	_check(game.shift.book.balance == 610, "按议定成本采购")
+	await _click("shop")
+	await _click("part_grip")
+	await _shot("18-grip")
+	await _click("buy_DG-001")
+	await _click("shop")
+	await _click("part_slide")
+	await _click("buy_DS-001")
+	_check(game.shift.book.balance == 100 and game.shift.order.reward == 1595, "升级件加付")
+	await _click("unselect_DG-001")
+	_check(game.shift.order.reward == 1340 and game.shift.book.stock().size() == 3, "恢复免费客供且保留库存")
+	await _click("select_DG-001")
+	await _shot("19-stock")
+	await _key(KEY_C)
+	await _click("paint_3")
+	await _type("piece_title", "晚班列车")
+	await _type("piece_engraving", "给守夜的人")
+	await _key(KEY_B)
+	_check(game._page == "finish", "编辑文字不触发交易热键")
+	await _key(KEY_ESCAPE)
+	await _shot("20-preview")
+	await _click("apply_finish")
+	var s = game.shift
+	_check(s.order.reward == 1735 and s.book.studio.craft.fee == 60 and s.book.balance == 100, "定制报价含偏好，验收前未扣工费")
+	await _click("bench")
+	var bench = game.bench
+	_check(bench._slots[6].instance_id == "DG-001" and bench._slots[7].instance_id == "DS-001" and bench._slots[8].instance_id == "A-001", "三个实装批号")
+	for i in 9:
+		await _install(i)
+	await _shot("21-product")
+	await _start()
+	_check(game.shift.progress == 9 and game.shift.book.studio.design.title == "晚班列车" and game.shift.order.reward == 1735, "成品和议价存档")
+	await _click("bench")
+	await _click("submit")
+	_check(game.shift.book.balance == 1775 and game.shift.book.stock().is_empty(), "扣工费并一次消耗三件")
+	_check(game.shift.book.summary().net == 575 and game.shift.book.summary().finish == 60, "净变动与费用")
+	await _shot("22-receipt")
+	await _click("finish")
+	_check(game.terminal.find_child("apply_finish", true, false).disabled, "交付后只读")
+	await _click("radio")
+	await _click("channel_2")
+	_check("晚班列车" in game.shift.campaign.model().channels[2].items.front().title, "成品名字进入电台")
+	await _shot("23-broadcast")
+	await _click("next")
+	await _click("choose_file")
+	for day in [2, 3]:
+		await _click("next")
+		await _click("buy_A-%03d" % day)
+		await _click("bench")
+		await _install(8)
+		await _key(KEY_T)
+	await _click("next")
+	await _click("choose_bond")
+	await _click("next")
+	await _start()
+	var shop = game.shift.book
+	_check(shop.stock().size() == 3 and shop.needs_service and shop.fitted().grip == "DG-001", "旧成品三件实物返店")
+	_check(shop.studio.design.engraving == "给守夜的人" and shop.studio.craft.fee == 0 and shop.studio.craft.bonus == 0, "原刻字保留不重复收费")
+	await _click("finish")
+	await _shot("24-return")
+	await _click("bench")
+	await _remove_last()
+	await _install(8)
+	await _key(KEY_T)
+	_check(shop.settled and shop.summary().net == game.shift.order.reward and shop.stock().is_empty(), "返修按原件交付，无重复加付")
+
+
+func _shutdown() -> void:
 	game.queue_free()
 	await _frames(3)
 	for suffix in ["", ".bak"]:

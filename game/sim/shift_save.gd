@@ -2,8 +2,9 @@ extends RefCounted
 ## 单进程本地自动存档。只检查外层格式，订单及交易状态由调用方验证。
 
 const VERSION := 2
-const DEFAULT_PATH := "user://gj7-shift-v3.json"
-const PREVIOUS_PATH := "user://gj7-shift-v2.json"
+const DEFAULT_PATH := "user://gj7-shift-v4.json"
+const PREVIOUS_PATH := "user://gj7-shift-v3.json"
+const LEGACY_PATH := "user://gj7-shift-v2.json"
 
 var _path: String
 var _error := ""
@@ -14,6 +15,9 @@ var last_error: String:
 
 func _init(path: String = DEFAULT_PATH) -> void:
 	_path = path
+	# Windows 试玩包的存档和游戏一起移动，编辑器和显式测试路径沿用原配置。
+	if path == DEFAULT_PATH and not OS.has_feature("editor") and OS.get_name() == "Windows":
+		_path = OS.get_executable_path().get_base_dir().path_join("saves").path_join(DEFAULT_PATH.get_file())
 
 
 ## 区分首次运行与有存档但全部损坏。临时文件不代表一次已完成的保存。

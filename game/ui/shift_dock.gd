@@ -11,6 +11,7 @@ var _shop: Button
 var _stock: Button
 var _submit: Button
 var _ledger: Button
+var _finish: Button
 
 
 func _ready() -> void:
@@ -21,7 +22,9 @@ func _ready() -> void:
 	bar.size = Vector2(960, 51)
 	add_child(bar)
 	_cash = _label(17, 140, GOLD)
-	_lot = _label(158, 302, TEXT)
+	_lot = _label(145, 217, TEXT)
+	_finish = _button("finish", 366, 94)
+	_finish.text = "定制  C"
 	_shop = _button("shop", 468, 96)
 	_stock = _button("stock", 572, 123)
 	_ledger = _button("ledger", 703, 100)
@@ -30,6 +33,7 @@ func _ready() -> void:
 
 func render(model: Dictionary, lot: Dictionary, completed: bool, save_problem: bool) -> void:
 	_cash.text = "余额  %d" % model.balance
+	_finish.disabled = not model.has("studio")
 	_lot.add_theme_color_override("font_color", TEXT)
 	if lot.is_empty():
 		_lot.text = "弹匣待采购   /   客供 8 件"

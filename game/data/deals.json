@@ -1,0 +1,32 @@
+{
+  "vendors": {
+    "standard": {"prefix":"A", "faction":"iron", "room":8},
+    "market": {"prefix":"B", "faction":"rust", "room":13},
+    "abbey": {"prefix":"D", "faction":"abbey", "room":7, "name":"修道院手作", "clue":"随货附修士签名，交付时另付手工费。"}
+  },
+  "parts": {
+    "magazine": {
+      "label":"弹匣", "suffix":"", "salvage_pct":100,
+      "abbey": {"price":690, "premium":120, "sensitivity":50, "standing_step":10}
+    },
+    "grip": {
+      "label":"握把", "suffix":"G", "salvage_pct":20, "lot_shift":1, "fee_pct":35,
+      "standard":{"price":150, "premium":190, "sensitivity":10},
+      "market":{"price":90, "premium":190, "sensitivity":20},
+      "abbey":{"price":195, "premium":255, "sensitivity":10, "standing_step":5}
+    },
+    "slide": {
+      "label":"套筒", "suffix":"S", "salvage_pct":35, "lot_shift":2, "fee_pct":60,
+      "standard":{"price":250, "premium":300, "sensitivity":18},
+      "market":{"price":155, "premium":300, "sensitivity":35},
+      "abbey":{"price":315, "premium":390, "sensitivity":18, "standing_step":5}
+    }
+  },
+  "negotiation": {
+    "customer_room":8,
+    "day_shift":[0,1,-1,0,2,-2],
+    "counter_pct":[35,58,82],
+    "min_room":3,
+    "max_room":20
+  }
+}

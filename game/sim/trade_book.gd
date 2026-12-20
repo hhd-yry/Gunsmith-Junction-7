@@ -2,10 +2,14 @@ extends RefCounted
 ## 工坊交易簿。报价、库存按批号互斥，账单按现金实际发生的委托归集。
 
 const Catalog := preload("res://sim/part_catalog.gd")
+const Studio := preload("res://sim/studio.gd")
+const Finishes := preload("res://sim/finish_rules.gd")
 const RULES := "res://data/trade.json"
 
 var _rules: Dictionary
 var _book: Dictionary
+var studio: Studio
+var _optional := {"grip": "", "slide": ""}
 
 var balance: int:
 	get: return _book.balance
@@ -39,6 +43,9 @@ func _init(quote: Dictionary = {}) -> void:
 
 
 func _open_order(quote: Dictionary = {}, returned_id := "") -> void:
+	studio = null
+	_optional = {"grip": "", "slide": ""}
+	_book.issued = {}
 	# 开单时锁价。旧库存保持当初的买价、回收价和检测报价。
 	_book.demand = {"standard": 0, "market": 0}
 	_book.returned_id = returned_id
@@ -65,9 +72,67 @@ func _open_order(quote: Dictionary = {}, returned_id := "") -> void:
 		_book.selected_id = returned_id
 
 
+func open_studio(quote: Dictionary, faction: String, rep: Dictionary, reward: int, returning: Dictionary) -> void:
+	studio = Studio.new(round_no, returning.get("design", Finishes.BLANK), faction, rep, reward)
+	_book.totals.finish = 0
+	for row in studio.rules.extra_offers(quote, round_no, rep):
+		row.merge({"base": row.price, "deal": {}, "premium": studio.rules.premium(row.part, row.source)}, true)
+		_book.offers[row.id] = row
+	for part in _optional:
+		var id: String = returning.get("slots", {}).get(part, "")
+		if id.is_empty():
+			continue
+		var old: Dictionary = _book.stock[selected_id].duplicate(true)
+		old.merge({"id": id, "part": part, "label": "握把" if part == "grip" else "套筒"}, true)
+		_book.stock[id] = old
+		_optional[part] = id
+
+
+func fitted() -> Dictionary:
+	if settled:
+		return _book.issued.duplicate()
+	return {"magazine": selected_id, "grip": _optional.grip, "slide": _optional.slide}
+
+
+func _choose(part: String, id: String) -> void:
+	if part == "magazine":
+		_book.selected_id = id
+	else:
+		_optional[part] = id
+	if studio != null:
+		studio.premium = 0
+		for batch in fitted().values():
+			if not batch.is_empty():
+				studio.premium += int(_book.stock[batch].premium)
+
+
+func bid(id: String, amount: int) -> Dictionary:
+	if settled or studio == null or (_on_credit() and id != "client"):
+		return _deny("本单当前不能议价")
+	var result := studio.bid(id, amount, _book.offers)
+	if result.ok:
+		_record(["bid", id, amount], result.message)
+	return result
+
+
+func customize(value: Variant) -> Dictionary:
+	if settled or studio == null or not studio.decorate(value):
+		return _deny("方案未改变或文字无效")
+	return _record(["finish", studio.design.duplicate()], "已应用到实物。交付成功时结算定制费用和加付金额。")
+
+
+func unselect(id: String) -> Dictionary:
+	if settled or id.is_empty() or not _book.stock.has(id) or not id in _optional.values():
+		return _deny("该件不能切换为客户供料")
+	_choose(_book.stock[id].part, "")
+	return _record(["unselect", id], "已改用客户供料，原件留在库存")
+
+
 func _row(source: String, prefix: String, lot: Dictionary) -> Dictionary:
 	return {
 		"id": "%s-%03d" % [prefix, round_no], "source": source, "name": _rules[source].name,
+		"part": "magazine", "label": "弹匣", "premium": 0, "deal": {},
+		"base": _book.prices.market if source == "market" else credit_price,
 		"price": _book.prices.market if source == "market" else credit_price, "clue": lot.clue,
 		"fee": _book.prices.fee if source == "market" else 0,
 		"quality": "unknown" if source == "market" else "pass",
@@ -97,12 +162,15 @@ func buy(id: String) -> Dictionary:
 	if _on_credit():
 		return _deny("请先交付赊领件")
 	var row: Dictionary = _book.offers[id]
+	if studio != null and row.quality == "fail":
+		return _deny("这批货未通过检测，已停止出售")
 	if balance < row.price:
 		return _deny("余额不足，无法采购")
 	_book.offers.erase(id)
-	_book.demand[row.source] += 1
+	if _book.demand.has(row.source):
+		_book.demand[row.source] += 1
 	_book.stock[id] = row
-	_book.selected_id = id
+	_choose(row.part, id)
 	_post("purchases", "采购 " + id, -row.price)
 	return _record(["buy", id], "已购入并选用 " + id)
 
@@ -121,13 +189,22 @@ func test_lot(id: String) -> Dictionary:
 
 
 func select_lot(id: String) -> Dictionary:
+	return _select_lot(id, false)
+
+
+func _select_lot(id: String, replay: bool) -> Dictionary:
 	if settled or not _book.stock.has(id):
 		return _deny("当前没有这件库存")
-	if id == selected_id:
+	var part: String = _book.stock[id].part
+	# 第三阶段曾允许重选已知瑕疵弹匣。历史记录可重放，实际交付仍需通过品质检查。
+	var old_selection := replay and part == "magazine"
+	if studio != null and _book.stock[id].quality == "fail" and not old_selection:
+		return _deny("已确认不合格的零件不能重新选用")
+	if id == fitted()[part]:
 		return _deny("已选用该批次")
-	if _on_credit():
+	if _on_credit() and part == "magazine":
 		return _deny("本单必须交付赊领件")
-	_book.selected_id = id
+	_choose(part, id)
 	return _record(["select", id], "已选用 " + id)
 
 
@@ -143,16 +220,16 @@ func recycle(id: String) -> Dictionary:
 	if not _book.offers.has("A-%03d" % round_no) and not _has_certified_except(id):
 		if balance + row.salvage >= credit_price:
 			return _deny("本单原厂件已售罄，需保留可交付的库存")
+	if fitted()[row.part] == id:
+		_choose(row.part, "")
 	_book.stock.erase(id)
-	if selected_id == id:
-		_book.selected_id = ""
 	_post("recycled", "回收 " + id, row.salvage)
 	return _record(["recycle", id], "已回收 " + id)
 
 
 func _has_certified_except(excluded: String) -> bool:
 	for row in _book.stock.values():
-		if row.id != excluded and row.quality == "pass":
+		if row.part == "magazine" and row.id != excluded and row.quality == "pass":
 			return true
 	return false
 
@@ -171,12 +248,32 @@ func take_credit() -> Dictionary:
 	var row := _row("credit", "C", _rules.credit)
 	_book.demand.standard += 1
 	_book.stock[row.id] = row
-	_book.selected_id = row.id
+	_choose("magazine", row.id)
 	return _record(["credit"], "已领 " + row.id + "，交付时扣款")
 
 
 func selected_good() -> bool:
-	return _book.stock.has(selected_id) and _book.stock[selected_id]._good
+	return _book.stock.has(selected_id) and _bad_batch().is_empty()
+
+
+func _bad_batch() -> String:
+	for id in fitted().values():
+		if not id.is_empty() and not _book.stock[id]._good:
+			return id
+	return ""
+
+
+func delivery_quality() -> String:
+	var result := "pass"
+	for id in fitted().values():
+		if id.is_empty() or not _book.stock.has(id):
+			continue
+		var quality: String = _book.stock[id].quality
+		if quality == "fail":
+			return quality
+		if quality == "unknown":
+			result = quality
+	return result
 
 
 func service_return() -> bool:
@@ -194,21 +291,32 @@ func settle(order_no: int, reward: int) -> Dictionary:
 		return _deny("请先选用一件库存")
 	if needs_service:
 		return _deny("返修件尚未拆检，请先拆下末件")
+	if studio != null and reward != studio.reward():
+		return _deny("报价已更新，请重新确认委托")
+	var bad := _bad_batch()
+	if not bad.is_empty():
+		var faulty: Dictionary = _book.stock[bad]
+		if faulty.quality == "unknown":
+			faulty.quality = "fail"
+			_book.events.append(["reject", bad])
+		return _deny("%s %s 未通过验收" % [faulty.label, bad])
 	var row: Dictionary = _book.stock[selected_id]
-	if not row._good:
-		if row.quality == "unknown":
-			row.quality = "fail"
-			_book.events.append(["reject", selected_id])
-		return _deny(row.id + " 未通过验收，请更换批次")
+	var fee: int = studio.craft.fee if studio != null else 0
+	if balance + reward < fee + (row.price if row.credit else 0):
+		return _deny("酬金不足以结清本单费用")
 	if row.credit:
-		if balance + reward < row.price:
-			return _deny("报酬不足以结清赊款")
 		_post("purchases", "结清赊领 " + row.id, -row.price)
+	if fee > 0:
+		_post("finish", "定制工费", -fee)
 	_post("income", "委托报酬", reward)
+	_book.issued = fitted()
 	_book.consumed_id = selected_id
-	_book.stock.erase(selected_id)
+	for id in _book.issued.values():
+		_book.stock.erase(id)
 	# 换上新件时也必须把旧件一并归还客户。
-	_book.stock.erase(_book.returned_id)
+	for id in _book.stock.keys():
+		if _book.stock[id].source == "returned":
+			_book.stock.erase(id)
 	_book.selected_id = ""
 	_book.settled = true
 	return _record(["settle", order_no, reward], "已收款 %d 信用点" % reward)
@@ -291,6 +399,8 @@ func replay_entry(event: Array) -> bool:
 	match event[0]:
 		"next": return event.size() == 1 and next_order().ok
 		"credit": return event.size() == 1 and take_credit().ok
+		"finish": return event.size() == 2 and customize(event[1]).ok
+		"bid": return event.size() == 3 and event[1] is String and _money(event[2]) and bid(event[1], int(event[2])).ok
 		"settle":
 			if event.size() != 3 or not _money(event[1]) or not _money(event[2]):
 				return false
@@ -302,10 +412,11 @@ func replay_entry(event: Array) -> bool:
 		"service": return id == _book.returned_id and service_return()
 		"buy": return buy(id).ok
 		"test": return test_lot(id).ok
-		"select": return select_lot(id).ok
+		"select": return _select_lot(id, true).ok
+		"unselect": return unselect(id).ok
 		"recycle": return recycle(id).ok
 		"reject":
-			if id != selected_id or not _book.stock.has(id) or selected_good() or _book.stock[id].quality != "unknown":
+			if settled or not _book.stock.has(selected_id) or id != _bad_batch() or not _book.stock.has(id) or _book.stock[id].quality != "unknown":
 				return false
 			_book.stock[id].quality = "fail"
 			_book.events.append(["reject", id])

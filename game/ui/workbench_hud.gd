@@ -155,7 +155,7 @@ func render(
 	elif needs_service:
 		readout.text = _headline("返修  ·  拆检旧件", GOLD) + "右键拆下，重新装入或换货"
 	elif trading and lot_quality == "fail":
-		readout.text = _headline("弹匣批次不合格", BAD) + "按 I 换货，可保留其他八件"
+		readout.text = _headline("库存件不合格", BAD) + "按 I 更换对应库存件"
 	elif status == "rejected":
 		var failed := PackedStringArray()
 		for check in evaluation.checks:

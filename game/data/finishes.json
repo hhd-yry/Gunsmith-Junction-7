@@ -1,0 +1,18 @@
+{
+  "palette": [
+    {"name":"原色","color":""},
+    {"name":"夜巡蓝","color":"#315d88"},
+    {"name":"风沙铜","color":"#bf9155"},
+    {"name":"熔炉橙","color":"#ef602c"},
+    {"name":"信号黄","color":"#f0bb30"},
+    {"name":"河湾青","color":"#268787"},
+    {"name":"暮紫","color":"#835a9c"}
+  ],
+  "requests": {
+    "iron":{"colors":[1,2],"hint":"铁垒偏爱夜巡蓝、风沙铜。"},
+    "rust":{"colors":[3,4],"hint":"锈市喜欢熔炉橙、信号黄。"},
+    "abbey":{"colors":[0],"hint":"修道院偏爱原色配刻字。"}
+  },
+  "paint_cost": 40, "inscription_cost": 20,
+  "name_bonus": 25, "inscription_bonus": 35, "style_bonus": 80
+}

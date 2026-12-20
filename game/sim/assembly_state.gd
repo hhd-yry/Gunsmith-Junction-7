@@ -81,7 +81,10 @@ func submit(order: Dictionary, balance: Dictionary, approve: Callable = Callable
 	if report.evaluation.status == "passed":
 		# 交货前最后一道检查。拒收保留原装配，只有库存扣除与入账成功才封存。
 		if approve.is_valid():
-			var acceptance: Dictionary = approve.call(order.id, _installed.back().instance_id, int(order.reward))
+			var fitted := {}
+			for record in _installed:
+				fitted[record.id] = record.instance_id
+			var acceptance: Dictionary = approve.call(order.id, _installed.back().instance_id, int(order.reward), fitted)
 			if not acceptance.ok:
 				report.evaluation.status = "rejected"
 				report.evaluation.reason = acceptance.message

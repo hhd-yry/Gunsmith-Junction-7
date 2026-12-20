@@ -23,6 +23,16 @@ var _before: Dictionary = {}
 var _yesterday: Dictionary = {}
 var _dispatch: Dictionary = {}
 var _sold := {}
+var _works := {}
+
+
+func client_group() -> String:
+	return _job.get("rep", "")
+
+
+func returned_work() -> Dictionary:
+	return _works.get(int(_job.get("return_day", 0)), {}).duplicate(true)
+
 var _service_log := {}
 var _queue: Array = []
 var _channels := []
@@ -73,6 +83,10 @@ func begin(demand: Dictionary) -> void:
 	if _job.has("return_note"):
 		var status: String = _service_log[int(_job.return_day)]
 		_publish(_job.return_note[status])
+	var returning := returned_work()
+	if not returning.is_empty() and not returning.design.title.is_empty():
+		_publish({"channel": 0, "title": "《%s》回来了" % returning.design.title,
+			"body": "旧收据上的 %s 和这次送回的批号对得上。柜台灯一开，就认出了那层%s。" % [returned_id, returning.paint]})
 	_publish({"channel": 0, "title": prices.headline, "body": prices.detail})
 	if not _dispatch.is_empty():
 		_publish(_dispatch.news)
@@ -111,11 +125,13 @@ func _change() -> String:
 	return "%+d" % (rep[_job.rep] - _before[_job.rep])
 
 
-func delivered(lot: Dictionary) -> void:
+func delivered(lot: Dictionary, work: Dictionary = {}) -> void:
 	if day == 0:
 		return
 	if day <= script_data.jobs.size():
 		_sold[day] = lot.id
+		if not work.is_empty():
+			_works[day] = work.duplicate(true)
 	var checked: bool = lot.quality == "pass"
 	if day <= script_data.jobs.size():
 		_service_log[day] = "rework" if _rejected else ("checked" if checked else "untested")
@@ -126,6 +142,14 @@ func delivered(lot: Dictionary) -> void:
 	rep_note = "%s  ·  %s %s" % [note, script_data.factions[_job.rep], _change()]
 	if _bonus:
 		rep_note += "  ·  含声望酬金 +%d" % _bonus
+	if not work.is_empty():
+		var title: String = work.design.title
+		if not title.is_empty():
+			_publish({"channel": 2, "title": "工坊出品  ·  《%s》" % title,
+				"body": "%s带走了%s的《%s》，收据上写着 %s。%s" % [
+					contract.customer, work.paint, title, lot.id,
+					"刻字是「%s」。" % work.design.engraving if not work.design.engraving.is_empty() else ""]})
+			_featured = 2
 	pending = _job.has("story")
 	for ending in _job.get("endings", []):
 		if ending.choice in answers:

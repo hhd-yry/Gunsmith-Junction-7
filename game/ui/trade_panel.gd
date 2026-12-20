@@ -3,6 +3,8 @@ extends CanvasLayer
 
 signal action(kind: String, id: String)
 
+const FinishPanel := preload("res://ui/finish_panel.gd")
+const PARTS := {"magazine": "弹匣", "grip": "握把", "slide": "套筒"}
 const BG := Color("#0e1b1c")
 const PANEL := Color("#192c2c")
 const RAISED := Color("#233c3a")
@@ -22,9 +24,15 @@ var _tab := ""
 var _notice := ""
 var _chosen: Dictionary
 var _campaign: Dictionary
+var _studio: Dictionary
+var _part := "magazine"
 var _channel := 0
 var _locked := false
 var confirming := false
+var bidding := false
+var _bid_target := ""
+var _input_box: LineEdit
+var _bid_error: Label
 
 
 func _ready() -> void:
@@ -34,20 +42,28 @@ func _ready() -> void:
 
 func present(model: Dictionary, tab: String, notice: String) -> void:
 	confirming = false
+	if tab != _tab or model.settled or _model.get("round_no") != model.round_no:
+		bidding = false
+		_bid_target = ""
 	if _tab != tab or _model.get("round_no") != model.round_no:
 		_page = 0
 	var upcoming: Dictionary = model.get("campaign", {})
 	var new_day: bool = _model.get("round_no") != model.round_no or _campaign.get("day") != upcoming.get("day")
+	if new_day or _model.get("settled", false) and not model.settled:
+		_part = "magazine"
 	# 换日调至回信后续所在频道，交付时只在新增报道后改台。其余时候保留手动选台。
 	var just_settled: bool = model.settled and not _model.get("settled", false)
 	if new_day or (just_settled and _campaign.get("channels") != upcoming.get("channels")):
 		_channel = int(upcoming.get("featured_channel", 0))
 	_model = model
 	_campaign = upcoming
+	_studio = model.get("studio", {})
 	_tab = tab
 	if model.settled and tab in ["shop", "stock"]:
 		_tab = "ledger"
 	if (tab == "story" and not _pending()) or (_campaign.is_empty() and tab in ["radio", "standing"]):
+		_tab = "ledger"
+	if tab == "finish" and _studio.is_empty():
 		_tab = "ledger"
 	_notice = notice
 	_chosen = {}
@@ -60,9 +76,16 @@ func present(model: Dictionary, tab: String, notice: String) -> void:
 	show()
 
 
+func leave() -> void:
+	hide()
+	if is_instance_valid(_screen):
+		_screen.queue_free()
+		_screen = null
+
+
 func _redraw() -> void:
 	if _screen != null:
-		remove_child(_screen)
+		_screen.hide()
 		_screen.queue_free()
 	_screen = ColorRect.new()
 	_screen.size = Vector2(960, 540)
@@ -73,9 +96,13 @@ func _redraw() -> void:
 		_confirm_restart()
 		return
 	_header()
+	if bidding:
+		_bid_dialog()
+		return
 	match _tab:
 		"shop": _shop()
 		"stock": _inventory()
+		"finish": _finish()
 		"ledger": _ledger()
 		"radio": _radio()
 		"standing": _standing()
@@ -85,6 +112,16 @@ func _redraw() -> void:
 
 func _pending() -> bool:
 	return _model.settled and not _campaign.get("story", {}).is_empty()
+
+
+func _finish() -> void:
+	var panel := FinishPanel.new()
+	panel.name = "FinishPanel"
+	panel.position = Vector2(26, 132)
+	panel.size = Vector2(908, 313)
+	_screen.add_child(panel)
+	panel.action.connect(action.emit)
+	panel.present(_model, _notice)
 
 
 func _header() -> void:
@@ -103,14 +140,17 @@ func _header() -> void:
 			number += "    /    自由经营   第 %d 天" % _campaign.day
 	_text(number, 268, 11, 220, 23, 13, DIM)
 	_text(_model.customer, 268, 34, 225, 31, 18)
-	_text("交付酬金", 518, 11, 136, 23, 13, DIM)
+	_text("交付酬金" if _studio.is_empty() else "交付总酬金", 518, 11, 136, 23, 13, DIM)
 	_text("%d 信用点" % _model.reward, 518, 34, 168, 31, 18)
 	_rect(716, 17, 1, 42, RULE)
 	_text("工坊余额  /  信用点", 732, 11, 200, 23, 13, DIM, HORIZONTAL_ALIGNMENT_RIGHT)
 	_text(str(_model.balance), 732, 31, 200, 34, 25, GOLD, HORIZONTAL_ALIGNMENT_RIGHT)
 
 	_rect(26, 123, 908, 1, RULE)
-	var tabs := {"shop": "采购", "stock": "库存  %d" % _model.stock.size(), "ledger": "账单"}
+	var tabs := {"shop": "采购", "stock": "库存  %d" % _model.stock.size()}
+	if not _studio.is_empty():
+		tabs.finish = "定制  C"
+	tabs.ledger = "账单"
 	if not _campaign.is_empty():
 		tabs.radio = "电台  J"
 		tabs.standing = "声望  K"
@@ -120,7 +160,7 @@ func _header() -> void:
 	var tab_width := 88 if not _campaign.is_empty() else 108
 	for key in tabs:
 		var active: bool = key == _tab
-		var unavailable: bool = _model.settled and key in ["shop", "stock"]
+		var unavailable: bool = bidding or (_model.settled and key in ["shop", "stock"])
 		var tab_button := _button(tabs[key], key, "", x, 81, tab_width, 40, "tab", unavailable or active)
 		if active:
 			tab_button.add_theme_color_override("font_disabled_color", GOLD)
@@ -128,9 +168,12 @@ func _header() -> void:
 		elif key == "story":
 			tab_button.add_theme_color_override("font_color", GOLD)
 		x += tab_width + 2
-	var hint := "客户自备 8 件，只需选购 1 个弹匣"
+	var hint := "客户自备 8 件，只需选购 1 个弹匣" if _studio.is_empty() else "弹匣必备，握把和套筒可选装"
 	var tone := DIM
-	if _tab in ["shop", "stock"] and _model.get("needs_service", false):
+	if bidding:
+		hint = "自由议价   /   Esc 返回"
+		tone = GOLD
+	elif _tab in ["shop", "stock"] and _model.get("needs_service", false):
 		hint = "旧件已到店，可直接去工位拆检，无需采购"
 		tone = GOLD
 	elif _tab == "stock" and not _campaign.get("rep_note", "").is_empty():
@@ -139,7 +182,9 @@ func _header() -> void:
 	elif _tab == "shop" and _chosen.get("source") == "returned":
 		hint = "返修原件已选用，可直接去工位装回"
 	elif _tab == "stock":
-		hint = "选用的弹匣将送至工位，未用库存留至下一单"
+		hint = "选用品送至工位，未用库存留至下一单"
+	elif _tab == "finish":
+		hint = "已交付  /  成品记录" if _model.settled else "外观工坊    /    涂装、刻字与命名"
 	elif _tab == "ledger":
 		hint = "本单已结算" if _model.settled else "交付后结算酬金"
 	elif _tab == "standing":
@@ -150,7 +195,7 @@ func _header() -> void:
 		hint = "工单已结算    /    等待你的回复"
 	var edge := 798 if _tab == "ledger" else 934
 	_text(hint, x + 10, 81, edge - x - 10, 40, 14, tone, HORIZONTAL_ALIGNMENT_RIGHT)
-	if _tab == "ledger":
+	if _tab == "ledger" and not bidding:
 		_button("重新开局", "ask_restart", "", 820, 84, 114, 34)
 
 
@@ -159,127 +204,279 @@ func _confirm_restart() -> void:
 	_rect(200, 141, 560, 3, GOLD)
 	_text("重新开局？", 232, 166, 450, 40, 24, GOLD)
 	_text("当前第 %d 单，余额 %d 信用点。" % [_model.round_no, _model.balance], 232, 218, 490, 28, 16)
-	_text("确认将覆盖本地进度，重置库存、账单、声望与剧情。", 232, 250, 496, 28, 15, DIM)
+	_text("将覆盖当前存档，重置库存、定制、账单、声望与剧情。", 232, 250, 496, 28, 15, DIM)
 	_button("确认重新开局", "restart", "", 232, 316, 218, 49)
 	_button("继续当前进度    Esc", "ledger", "", 465, 316, 263, 49, "primary")
 
 
+func cancel_bid() -> void:
+	if not bidding:
+		return
+	bidding = false
+	_bid_target = ""
+	_notice = ""
+	_redraw()
+
+
+func _submit_bid(raw: String) -> void:
+	var price := raw.strip_edges()
+	if price.length() > 4 or not price.is_valid_int() or int(price) < 1 or price.begins_with("+"):
+		_bid_error.text = "请输入 1 至 9999 的整数。"
+		_input_box.grab_focus()
+		_input_box.select_all()
+		return
+	action.emit("bid", "%s|%d" % [_bid_target, int(price)])
+
+
+func _bid_dialog() -> void:
+	var client := _bid_target == "client"
+	var item: Dictionary = {}
+	if not client:
+		for offer in _model.offers:
+			if offer.id == _bid_target:
+				item = offer
+				break
+		if item.is_empty():
+			cancel_bid()
+			return
+	var deal: Dictionary = _studio.deal if client else item.deal
+	var initial := int(_studio.base_reward if client else item.base)
+	var current := int(_studio.contract if client else item.price)
+	var count := int(deal.get("count", 0))
+	var closed := bool(deal.get("closed", false))
+	var accepted := bool(deal.get("accepted", false))
+	var party := str(_model.customer) if client else str(item.name)
+	var caption := "交付委托" if client else ("%s   /   %s" % [item.label, item.id])
+
+	_rect(26, 144, 359, 294, PANEL)
+	_rect(26, 144, 3, 294, GOLD)
+	_text(party, 48, 158, 172, 37, 21)
+	_text(caption, 200, 158, 165, 37, 14, DIM, HORIZONTAL_ALIGNMENT_RIGHT)
+	_rect(48, 206, 317, 1, RULE)
+	_text("原始报价", 48, 220, 137, 32, 15, DIM)
+	_text(str(initial), 186, 220, 179, 32, 18, TEXT, HORIZONTAL_ALIGNMENT_RIGHT)
+	_text("当前委托价" if client else "当前采购价", 48, 259, 148, 42, 17)
+	_text(str(current), 195, 259, 170, 42, 28, GOLD, HORIZONTAL_ALIGNMENT_RIGHT)
+	_rect(48, 316, 317, 1, RULE)
+	var benefit := current - initial if client else initial - current
+	_text("酬金提高" if client else "节省货款", 48, 322, 138, 40, 15, DIM)
+	_text("%d 信用点" % benefit, 191, 322, 174, 40, 17, GREEN, HORIZONTAL_ALIGNMENT_RIGHT)
+	var detail := "零件加付与定制奖励另计" if client else "还价后需返回采购页购买"
+	_text(detail, 48, 376, 316, 40, 14, DIM)
+
+	_rect(399, 144, 535, 294, PANEL)
+	_text("商谈酬金" if client else "采购议价", 420, 158, 222, 37, 20, GOLD)
+	var state := "剩余 %d 次出价" % maxi(3 - count, 0)
+	if closed:
+		state = "双方已议定" if accepted else "本次议价结束"
+	_text(state, 646, 158, 267, 37, 15, GREEN if closed else DIM, HORIZONTAL_ALIGNMENT_RIGHT)
+	_rect(420, 206, 493, 1, RULE)
+	var message := "输入期望的委托酬金。" if client else "输入你愿意支付的采购价。"
+	if not deal.get("message", "").is_empty():
+		message = deal.message
+	var response := _text(message, 420, 220, 493, 67, 16)
+	response.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	if not closed:
+		_text("我的出价    /    信用点", 420, 289, 485, 30, 14, DIM)
+		_input_box = LineEdit.new()
+		_input_box.name = "bid_input"
+		_input_box.position = Vector2(420, 324)
+		_input_box.size = Vector2(299, 48)
+		_input_box.placeholder_text = "1 – 9999"
+		_input_box.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_NUMBER
+		_input_box.add_theme_font_size_override("font_size", 20)
+		_input_box.add_theme_color_override("font_color", TEXT)
+		_input_box.add_theme_color_override("caret_color", GOLD)
+		for style in ["normal", "focus"]:
+			var box := StyleBoxFlat.new()
+			box.bg_color = BG
+			box.border_color = GOLD if style == "focus" else RULE
+			box.set_border_width_all(1)
+			box.content_margin_left = 12
+			_input_box.add_theme_stylebox_override(style, box)
+		_screen.add_child(_input_box)
+		_input_box.text_submitted.connect(_submit_bid)
+		_input_box.grab_focus.call_deferred()
+		_button("提出报价", "submit_bid", "", 732, 324, 181, 48, "primary")
+		_bid_error = _text("", 420, 376, 490, 38, 14, RED)
+	else:
+		_text("报价已锁定，可返回查看。", 420, 324, 492, 48, 16, GREEN)
+	_rect(0, 455, 960, 85, PANEL)
+	_rect(0, 455, 960, 1, RULE)
+	var hint := "每次出价后自动保存，离开后保留当前报价和剩余次数。"
+	var info := _text(hint if _notice.is_empty() else _notice, 26, 464, 680, 64, 14)
+	info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_button("返回采购" if _tab == "shop" else "返回账单", "close_bid", "", 736, 474, 198, 47, "primary" if closed else "normal")
+
+
 func _shop() -> void:
-	var dynamic := not _campaign.is_empty()
-	if dynamic:
-		_rect(26, 133, 908, 39, PANEL)
-		_rect(26, 133, 3, 39, GREEN)
-		_text("行情", 42, 133, 42, 39, 14, GREEN)
-		_text(_campaign.headline, 93, 133, 164, 39, 16)
-		_text(_campaign.brief, 262, 133, 656, 39, 14, TEXT, HORIZONTAL_ALIGNMENT_RIGHT)
-	# 两家报价位置固定，买完左侧后，另一家的按钮不能跳到鼠标下。
-	var standard_price := int(_model.get("credit_price", 0))
+	if not _campaign.is_empty():
+		_rect(26, 131, 908, 36, PANEL)
+		_rect(26, 131, 3, 36, GREEN)
+		_text("行情", 42, 131, 42, 36, 14, GREEN)
+		_text(_campaign.headline, 93, 131, 164, 36, 16)
+		_text(_campaign.brief, 262, 131, 656, 36, 14, TEXT, HORIZONTAL_ALIGNMENT_RIGHT)
+
 	var vendors := {}
 	for offer in _model.offers:
-		vendors[offer.source] = offer
-	for source in ["standard", "market"]:
-		var x := 26 if source == "standard" else 490
-		var top := 182 if dynamic else 144
-		var y := 194 if dynamic else 165
-		_rect(x, top, 444, 387 - top, PANEL)
-		_vendor_mark(x + 20, y, source)
-		_rect(x + 20, y + 58, 404, 1, RULE)
-		if not vendors.has(source):
-			var sold := "原厂件已售罄" if source == "standard" else "散货已售罄"
-			_text(sold, x + 82, y - 4, 300, 32, 20, DIM)
-			_text("下一单补货", x + 83, y + 26, 250, 23, 14, DIM)
-			_text("请在库存中查看已购弹匣", x + 20, y + 78, 404, 35, 15, DIM)
-			continue
-		var row: Dictionary = vendors[source]
-		if source == "standard":
-			standard_price = row.price
-		_text(row.name, x + 82, y - 4, 180, 32, 21)
-		_text("批次  " + row.id, x + 83, y + 26, 170, 23, 14, DIM)
-		_text(str(row.price), x + 274, y - 8, 148, 38, 27, GOLD, HORIZONTAL_ALIGNMENT_RIGHT)
-		_text("信用点 / 件", x + 274, y + 26, 148, 23, 13, DIM, HORIZONTAL_ALIGNMENT_RIGHT)
-		_quality(row, x + 20, y + 65)
-		var clue := _text(row.clue, x + 118, y + 59, 306, 44, 14, TEXT)
-		clue.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		_text("回收价  %d" % row.salvage, x + 20, 294, 150, 25, 13, DIM)
-		if dynamic:
-			var change := int(_campaign.standard_delta if source == "standard" else _campaign.market_delta)
-			var trend := "较上单  " + (_signed(change) if change != 0 else "持平")
-			if _campaign.day == 1:
-				trend = "首日报价"
-			_text(trend, x + 191, 294, 232, 25, 14, _amount_color(-change), HORIZONTAL_ALIGNMENT_RIGHT)
-		if _locked:
-			_text("赊领期间暂停采购", x + 20, 323, 404, 44, 14, DIM, HORIZONTAL_ALIGNMENT_CENTER)
-			continue
-		if row.quality == "unknown":
-			_button("检测  −%d" % row.fee, "test", row.id, x + 20, 323, 164, 44, "normal", row.fee > _model.balance)
-		else:
-			var tested := "原厂认证" if row.source == "standard" else "本批次已检测"
-			_text(tested, x + 20, 323, 164, 44, 14, DIM, HORIZONTAL_ALIGNMENT_CENTER)
-		var shortfall: bool = row.price > _model.balance
-		var title := "余额不足" if shortfall else "购买  −%d" % row.price
-		if row.quality == "fail":
-			_text("不合格，已停止出售", x + 196, 323, 228, 44, 14, RED, HORIZONTAL_ALIGNMENT_CENTER)
-		else:
-			_button(title, "buy", row.id, x + 196, 323, 228, 44, "primary", shortfall)
+		if offer.get("part", "magazine") == _part:
+			vendors[offer.source] = offer
+
+	# 售罄后保留原位，防止重新排版导致连点误购其他批次。
+	if not _studio.is_empty():
+		var x := 26
+		for part in PARTS:
+			var selected: bool = part == _part
+			var tab := _button(PARTS[part], "part", part, x, 174, 108, 34, "normal", selected)
+			if selected:
+				tab.add_theme_color_override("font_disabled_color", GOLD)
+				_rect(x, 206, 108, 2, GOLD)
+			x += 114
+		var tip := "必备件   ·   可采购或使用库存"
+		if _part != "magazine":
+			tip = "选装件   ·   可免费使用客供件，采购升级可获额外酬金"
+		_text(tip, 375, 174, 559, 34, 14, DIM, HORIZONTAL_ALIGNMENT_RIGHT)
+		var i := 0
+		for source in ["standard", "market", "abbey"]:
+			_vendor(source, vendors.get(source, {}), 26 + i * 308, 216, 292)
+			i += 1
+	else:
+		_vendor("standard", vendors.get("standard", {}), 26, 186, 444)
+		_vendor("market", vendors.get("market", {}), 490, 186, 444)
+
 	_selection()
 	if _locked:
-		_text("本单须使用赊领件，交付时扣除货款", 502, 400, 430, 38, 14, DIM, HORIZONTAL_ALIGNMENT_RIGHT)
+		_text("本单须使用赊领件，交付时扣除货款", 605, 406, 329, 39, 14, DIM, HORIZONTAL_ALIGNMENT_RIGHT)
 	elif _model.can_credit:
-		var cost := "交付扣 %d" % standard_price if standard_price > 0 else "交付扣货款"
-		_button("赊领原厂件  ·  " + cost, "credit", "", 634, 400, 300, 38)
-	elif not vendors.has("market") or vendors.market.quality != "unknown":
-		_text("本单每个货源只提供一件弹匣", 502, 400, 430, 38, 14, DIM, HORIZONTAL_ALIGNMENT_RIGHT)
+		var price := int(_model.get("credit_price", 0))
+		var cost := "交付扣 %d" % price if price > 0 else "交付扣货款"
+		_button("赊领原厂弹匣  ·  " + cost, "credit", "", 634, 407, 300, 37)
+
+
+func _vendor(source: String, row: Dictionary, x: int, y: int, w: int) -> void:
+	_rect(x, y, w, 185, PANEL)
+	_vendor_mark(x + 13, y + 10, source)
+	_rect(x + 13, y + 64, w - 26, 1, RULE)
+	if row.is_empty():
+		var vendor: String = {"standard": "铁垒原厂", "market": "锈市散货", "abbey": "修道院手作"}[source]
+		_text(vendor, x + 72, y + 5, 176, 31, 18, DIM)
+		_text("本批售罄", x + 72, y + 34, 176, 23, 14, DIM)
+		_text("下一单补货", x + 13, y + 78, w - 26, 52, 16, DIM, HORIZONTAL_ALIGNMENT_CENTER)
+		return
+
+	_text(row.name, x + 72, y + 5, w - 154, 31, 18)
+	_text(row.id, x + 72, y + 34, 98, 23, 14, DIM)
+	_text(str(row.price), x + w - 82, y + 2, 69, 37, 24, GOLD, HORIZONTAL_ALIGNMENT_RIGHT)
+	var trend := "信用点"
+	var tint := DIM
+	var deal: Dictionary = row.get("deal", {})
+	if deal.get("count", 0) > 0:
+		trend = "原价 %d" % row.base
+		tint = GREEN if row.price < row.base else DIM
+	elif not _campaign.is_empty() and _part == "magazine" and source in ["standard", "market"]:
+		var change := int(_campaign.standard_delta if source == "standard" else _campaign.market_delta)
+		trend = "较上单 " + (_signed(change) if change != 0 else "持平")
+		tint = _amount_color(-change)
+		if _campaign.day == 1:
+			trend = "首日报价"
+	_text(trend, x + w - 122, y + 34, 109, 23, 13, tint, HORIZONTAL_ALIGNMENT_RIGHT)
+
+	_quality(row, x + 13, y + 74)
+	var clue := _text(row.clue, x + 101, y + 66, w - 114, 46, 13, TEXT)
+	clue.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_text("回收 %d" % row.salvage, x + 13, y + 110, 104, 22, 13, DIM)
+	var premium := int(row.get("premium", 0))
+	if premium > 0:
+		_text("交付加付 +%d" % premium, x + 120, y + 110, w - 133, 22, 13, GREEN, HORIZONTAL_ALIGNMENT_RIGHT)
+	if _locked or row.quality == "fail":
+		var reason := "赊领期间暂停采购" if _locked else "不合格，已停止出售"
+		_text(reason, x + 13, y + 137, w - 26, 37, 14, DIM if _locked else RED, HORIZONTAL_ALIGNMENT_CENTER)
+		return
+	if row.quality == "unknown":
+		_button("检测 −%d" % row.fee, "test", row.id, x + 13, y + 137, 84, 37, "normal", row.fee > _model.balance)
 	else:
-		_text("可先检测再购买，检测费单独收取", 502, 400, 430, 38, 14, DIM, HORIZONTAL_ALIGNMENT_RIGHT)
+		var status: String = {"standard": "原厂认证", "market": "已检测", "abbey": "工匠认证"}[source]
+		_text(status, x + 13, y + 137, 84, 37, 13, DIM, HORIZONTAL_ALIGNMENT_CENTER)
+	var left := x + 104
+	if not _studio.is_empty():
+		var title := "已议定" if deal.get("closed", false) else ("再议" if deal.get("count", 0) > 0 else "议价")
+		_button(title, "negotiate", row.id, left, y + 137, 64, 37, "normal", deal.get("closed", false))
+		left += 71
+	var shortfall: bool = row.price > _model.balance
+	var buy := "余额不足" if shortfall else "购买 −%d" % row.price
+	_button(buy, "buy", row.id, left, y + 137, x + w - 13 - left, 37, "primary", shortfall)
 
 
 func _selection() -> void:
-	if _chosen.is_empty():
-		_text("工位尚未选用弹匣", 28, 400, 465, 38, 15, DIM)
-	else:
-		var title := "工位选用    %s   /   %s" % [_chosen.name, _chosen.id]
-		_text(title, 28, 400, 270, 38, 15, GOLD)
-		_quality(_chosen, 310, 405)
+	if _studio.is_empty():
+		if _chosen.is_empty():
+			_text("工位尚未选用弹匣", 28, 406, 465, 39, 15, DIM)
+		else:
+			var value := "工位选用    %s   /   %s" % [_chosen.name, _chosen.id]
+			_text(value, 28, 406, 270, 39, 15, GOLD)
+			_quality(_chosen, 310, 410)
+		return
+	var x := 26
+	_text("工位", x, 406, 46, 39, 14, GOLD)
+	x += 58
+	for part in PARTS:
+		var id: String = _studio.slots[part]
+		var tone := TEXT
+		if id.is_empty():
+			id = "待选" if part == "magazine" else "客供"
+			tone = GOLD if part == "magazine" else DIM
+		_text(PARTS[part], x, 406, 41, 39, 14, DIM)
+		_text(id, x + 42, 406, 105, 39, 14, tone)
+		x += 150
 
 
 func _inventory() -> void:
 	var stock: Array = _model.stock
 	var pages := maxi(1, ceili(float(stock.size()) / PAGE_SIZE))
 	_page = clampi(_page, 0, pages - 1)
-	_text("来源与批次", 42, 133, 245, 28, 13, DIM)
-	_text("品质", 310, 133, 90, 28, 13, DIM)
-	_text("购入价", 418, 133, 90, 28, 13, DIM)
+	_text("零件", 42, 133, 64, 28, 13, DIM)
+	_text("来源与批次", 122, 133, 171, 28, 13, DIM)
+	_text("品质", 303, 133, 80, 28, 13, DIM)
+	_text("购入价", 407, 133, 96, 28, 13, DIM)
 	_text("库存操作", 538, 133, 224, 28, 13, DIM)
 	if stock.is_empty():
-		_text("库存为空，请在采购页选购弹匣", 26, 182, 908, 160, 18, DIM, HORIZONTAL_ALIGNMENT_CENTER)
+		_text("库存为空，请在采购页选购零件", 26, 182, 908, 160, 18, DIM, HORIZONTAL_ALIGNMENT_CENTER)
 	for i in mini(PAGE_SIZE, stock.size() - _page * PAGE_SIZE):
 		var row: Dictionary = stock[_page * PAGE_SIZE + i]
 		var y := 167 + i * 57
-		var selected: bool = row.id == _model.selected_id
+		var optional: bool = row.get("part", "magazine") != "magazine"
+		var selected: bool = row.id == _model.selected_id or (optional and row.id == _studio.slots[row.part])
 		_rect(26, y, 908, 53, RAISED if selected else PANEL)
 		if selected:
 			_rect(26, y, 3, 53, GOLD)
-		_text(row.name, 42, y, 130, 53, 16)
-		_text(row.id, 178, y, 123, 53, 14, DIM)
-		_quality(row, 310, y + 12)
-		_text("赊领" if row.credit else str(row.price), 418, y, 94, 53, 15)
+		_text(row.get("label", "弹匣"), 42, y, 77, 53, 16)
+		_text("%s    %s" % [row.name, row.id], 122, y, 174, 53, 14, TEXT)
+		_quality(row, 303, y + 12)
+		var premium := int(row.get("premium", 0))
+		var price := "赊领" if row.credit else str(row.price)
+		_text(price, 407, y, 94, 53 if not premium else 30, 15)
+		if premium:
+			_text("交付 +%d" % premium, 407, y + 27, 117, 23, 13, GREEN)
 		if row.quality == "unknown":
 			_button("检测  −%d" % row.fee, "test", row.id, 530, y + 8, 116, 37, "normal", row.fee > _model.balance)
-		if row.source == "returned":
-			_text("客供旧件", 656, y, 124, 53, 13, DIM, HORIZONTAL_ALIGNMENT_CENTER)
-		elif row.credit:
-			_text("不可回收", 656, y, 124, 53, 13, DIM, HORIZONTAL_ALIGNMENT_CENTER)
+		if row.source == "returned" or row.credit:
+			var label := "客供旧件" if row.source == "returned" else "不可回收"
+			_text(label, 656, y, 124, 53, 13, DIM, HORIZONTAL_ALIGNMENT_CENTER)
 		else:
 			_button("回收  +%d" % row.salvage, "recycle", row.id, 656, y + 8, 124, 37)
-		if selected:
+		if selected and optional:
+			_button("换回客供", "unselect", row.id, 790, y + 8, 128, 37)
+		elif selected:
 			_text("已选用", 790, y, 128, 53, 15, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
-		elif not _locked:
+		elif row.quality == "fail":
+			_text("不可交付", 790, y, 128, 53, 14, RED, HORIZONTAL_ALIGNMENT_CENTER)
+		elif optional or not _locked:
 			_button("选用", "select", row.id, 790, y + 8, 128, 37, "primary")
 	_selection()
 	if pages > 1:
-		_button("上一页", "prev_page", "", 666, 401, 90, 37, "normal", _page == 0)
-		_text("%d / %d" % [_page + 1, pages], 757, 401, 86, 37, 14, TEXT, HORIZONTAL_ALIGNMENT_CENTER)
-		_button("下一页", "next_page", "", 844, 401, 90, 37, "normal", _page == pages - 1)
+		_button("上一页", "prev_page", "", 666, 407, 90, 37, "normal", _page == 0)
+		_text("%d / %d" % [_page + 1, pages], 757, 407, 86, 37, 14, TEXT, HORIZONTAL_ALIGNMENT_CENTER)
+		_button("下一页", "next_page", "", 844, 407, 90, 37, "normal", _page == pages - 1)
 
 
 func _ledger() -> void:
@@ -291,29 +488,37 @@ func _ledger() -> void:
 	_text("信用点", 252, 155, 132, 32, 13, DIM, HORIZONTAL_ALIGNMENT_RIGHT)
 	var labels := ["期初余额", "采购", "检测", "回收", "交付酬金", "当前余额"]
 	var amounts := [summary.opening, -summary.purchases, -summary.fees, summary.recycled, summary.income, summary.closing]
+	if not _studio.is_empty():
+		labels.insert(4, "定制工艺")
+		amounts.insert(4, -int(summary.get("finish", 0)))
+	var step := 21 if compact else 26
 	for i in labels.size():
-		var y := 182 + i * 24 if compact else 194 + i * 30
-		_text(labels[i], 46, y, 188, 28, 14, DIM)
-		var value := str(amounts[i]) if i in [0, 5] else _signed(amounts[i])
-		_text(value, 232, y, 152, 28, 15, TEXT, HORIZONTAL_ALIGNMENT_RIGHT)
+		var y := (182 if compact else 194) + i * step
+		_text(labels[i], 46, y, 188, step, 14, DIM)
+		var value := str(amounts[i]) if i == 0 or i == labels.size() - 1 else _signed(amounts[i])
+		_text(value, 232, y, 152, step, 15, TEXT, HORIZONTAL_ALIGNMENT_RIGHT)
 	var divider := 332 if compact else 383
 	_rect(46, divider, 338, 1, RULE)
 	_text("实际净变动", 46, divider + 4, 158, 37, 16)
 	_text(_signed(summary.net), 198, divider + 4, 186, 37, 22, _amount_color(summary.net), HORIZONTAL_ALIGNMENT_RIGHT)
 
 	_rect(418, 144, 516, height, PANEL)
-	_text("本单流水", 438, 155, 179, 32, 18)
+	_text("本单流水", 438, 155, 102, 32, 18)
+	if not _studio.is_empty() and not _studio.title.is_empty():
+		_text("《%s》" % _studio.title, 540, 155, 260, 32, 14, GOLD)
 	_text("共 %d 笔" % _model.ledger.size(), 711, 155, 203, 32, 13, DIM, HORIZONTAL_ALIGNMENT_RIGHT)
 	_rect(438, 194, 476, 1, RULE)
-	var list := _scroll_list(438, 200, 480, height - 66, 37 * _model.ledger.size(), true)
+	var spacing := 33 if compact else 38
+	var visible_rows := 5 if compact else 6
+	var list := _scroll_list(438, 200, 480, visible_rows * spacing, spacing * _model.ledger.size(), true)
 	if _model.ledger.is_empty():
 		_text("本单还没有交易", 0, 64, 454, 67, 15, DIM, HORIZONTAL_ALIGNMENT_CENTER, list)
 	for i in _model.ledger.size():
 		var entry: Dictionary = _model.ledger[i]
-		var y: int = i * 37
-		_text("%02d" % (i + 1), 0, y, 48, 37, 13, DIM, HORIZONTAL_ALIGNMENT_LEFT, list)
-		_text(entry.label, 52, y, 294, 37, 14, TEXT, HORIZONTAL_ALIGNMENT_LEFT, list)
-		_text(_signed(entry.delta), 344, y, 110, 37, 15, _amount_color(entry.delta), HORIZONTAL_ALIGNMENT_RIGHT, list)
+		var y: int = i * spacing
+		_text("%02d" % (i + 1), 0, y, 48, spacing, 13, DIM, HORIZONTAL_ALIGNMENT_LEFT, list)
+		_text(entry.label, 52, y, 294, spacing, 14, TEXT, HORIZONTAL_ALIGNMENT_LEFT, list)
+		_text(_signed(entry.delta), 344, y, 110, spacing, 15, _amount_color(entry.delta), HORIZONTAL_ALIGNMENT_RIGHT, list)
 	if compact:
 		_rect(26, 384, 908, 61, PANEL)
 		_rect(26, 384, 3, 61, GOLD)
@@ -447,10 +652,17 @@ func _footer() -> void:
 	_rect(0, 455, 960, 85, PANEL)
 	_rect(0, 455, 960, 1, RULE)
 	var help := "购买后可在库存切换弹匣，也可以先去工位查看。"
+	if not _studio.is_empty():
+		help = "每个批次可单独议价。可选件以交付时实际使用的批次计酬。"
 	if _tab == "stock":
-		help = "回收将移除这件库存，并立即收回标示金额。"
+		help = "回收将立即移除库存。换回客供会保留已买的零件。"
 	elif _tab == "ledger":
 		help = "可用滚轮查看本单流水。"
+		if not _studio.is_empty():
+			help = "委托 %d  +  零件 %d  +  定制 %d    /    交付时另扣工艺费 %d" % [
+					_studio.contract, _studio.premium, _studio.bonus, _studio.fee]
+	elif _tab == "finish":
+		help = "外观已随成品交付。" if _model.settled else "应用定制后可在工位检视成品，交付通过后结算工艺费。"
 	elif _tab == "radio":
 		help = "点击左侧频道切换消息，滚轮翻看旧闻。"
 	elif _tab == "standing":
@@ -460,10 +672,14 @@ func _footer() -> void:
 	if _tab in ["shop", "stock"] and _model.get("needs_service", false):
 		help = "在工位拆下末件，再把原件装回，也可以换用库存。"
 	_text("提示" if _notice.is_empty() else "通知", 26, 467, 106, 22, 13, GOLD)
-	var width := 528 if _model.settled else 680
+	var negotiate: bool = not _model.settled and not _studio.is_empty() and _tab in ["shop", "ledger"]
+	var width := 528 if _model.settled or negotiate else 680
 	var info := _text(help if _notice.is_empty() else _notice, 26, 488, width, 45, 14)
 	info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	info.vertical_alignment = VERTICAL_ALIGNMENT_TOP
+	if negotiate:
+		var closed: bool = _studio.deal.get("closed", false)
+		_button("酬金已议定" if closed else "谈酬金", "negotiate", "client", 570, 474, 154, 47, "normal", closed)
 	if _tab == "story":
 		_button("返回账单", "back_ledger", "", 736, 474, 198, 47)
 	elif _model.settled:
@@ -497,10 +713,24 @@ func _signed(amount: int) -> String:
 
 
 func _activate(kind: String, id: String) -> void:
-	if kind == "ask_restart":
+	if kind == "negotiate":
+		bidding = true
+		_bid_target = id
+		_notice = ""
+		_redraw()
+	elif kind == "submit_bid":
+		_submit_bid(_input_box.text)
+	elif kind == "close_bid":
+		cancel_bid()
+	elif kind == "part":
+		_part = id
+		_notice = ""
+		_redraw()
+	elif kind == "ask_restart":
 		confirming = true
 		_redraw()
 	elif kind == "replace":
+		_part = "magazine"
 		action.emit("shop", "")
 	elif kind == "story":
 		action.emit("next", "")

@@ -15,6 +15,7 @@ const Picking := preload("res://interact/workbench_input.gd")
 const View := preload("res://scenes/workbench_view.gd")
 const Hud := preload("res://ui/workbench_hud.gd")
 const Audio := preload("res://ui/bench_audio.gd")
+const FinishView := preload("res://ui/finish_view.gd")
 const Guides := preload("res://ui/slot_guides.gd")
 
 const PLACE_TIME := 0.26
@@ -75,6 +76,7 @@ func _ready() -> void:
 		return
 	_slots = kit.slots
 	if shift != null:
+		_slots = shift.arrange(_slots)
 		_order = shift.order
 		_lot = shift.selected()
 		_hud.trading = true
@@ -89,6 +91,8 @@ func _ready() -> void:
 		sound = Audio.new()
 		add_child(sound)
 	_parts_by_slot = _view.build(_slots, self)
+	if shift != null and shift.book.studio != null:
+		FinishView.apply_to(_parts_by_slot, shift.book.studio.design)
 	for body in _parts_by_slot.values():
 		_instances[body.get_meta("slot").instance_id] = body
 	if shift != null:
@@ -461,10 +465,11 @@ func _refresh(report: Dictionary = {}) -> void:
 		detail = "%s\n质量   %d g\n\n品质   未检测" % [data.label, data.mass_g]
 		if shift != null:
 			detail = "%s\n质量   %d g\n\n客户供料   已验收" % [data.label, data.mass_g]
-			if data.id == _slots.back().id:
-				var grade: String = {"pass": "合格", "fail": "不合格", "unknown": "未检测"}[_lot.quality]
-				detail = "弹匣   %s\n%s\n\n批次质量   %s" % [_lot.id, _lot.name, grade]
-	_hud.lot_quality = _lot.get("quality", "")
+			for batch in shift.book.stock():
+				if batch.id == data.instance_id:
+					var grade: String = {"pass": "合格", "fail": "不合格", "unknown": "未检测"}[batch.quality]
+					detail = "%s   %s\n%s\n\n批次质量   %s" % [data.label, batch.id, batch.name, grade]
+	_hud.lot_quality = shift.book.delivery_quality() if shift != null else ""
 	_hud.needs_service = shift != null and shift.book.needs_service
 	_hud.render(_order, _current_index, _slots.size(), next_label, report.state, report.evaluation, _delivered, detail)
 

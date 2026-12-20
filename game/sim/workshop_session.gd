@@ -7,6 +7,8 @@ const Campaign := preload("res://sim/campaign.gd")
 const Catalog := preload("res://sim/part_catalog.gd")
 const JOBS_PATH := "res://data/orders/workshop.json"
 const SUPPLIED_ID := "magazine"
+const FINAL_SLOTS := ["grip", "slide", "magazine"]
+var legacy_layout := false
 
 var book: Book
 var campaign: Campaign
@@ -38,6 +40,52 @@ func _update_order() -> void:
 	order = template.duplicate(true)
 	order.id = "workshop-%06d" % book.round_no
 	order.spec = _base_order.spec.duplicate(true)
+	if campaign.day > 0 and book.studio == null:
+		book.open_studio(campaign.prices, campaign.client_group(), campaign.rep, int(order.reward), campaign.returned_work())
+	_sync_quote()
+
+
+func _sync_quote() -> void:
+	if book.studio != null:
+		order.reward = book.studio.reward()
+
+
+func arrange(slots: Array) -> Array:
+	var layout := slots.duplicate()
+	var selection := book.fitted()
+	for key in FINAL_SLOTS:
+		for slot in slots:
+			if slot.id == key:
+				if not legacy_layout and book.studio != null:
+					layout.erase(slot)
+					layout.append(slot)
+				if not selection[key].is_empty():
+					slot.instance_id = selection[key]
+				break
+	return layout
+
+
+func _index_for(part: String) -> int:
+	if not legacy_layout:
+		return issued_count + 1 - FINAL_SLOTS.size() + FINAL_SLOTS.find(part)
+	var original: Array = Catalog.load_kit().slots
+	for i in original.size():
+		if original[i].id == part:
+			return i
+	return issued_count
+
+
+func _design_record() -> Dictionary:
+	if book.studio == null:
+		return {}
+	return {"design": book.studio.design.duplicate(), "slots": book.fitted(), "paint": book.studio.craft.paint}
+
+
+func _delivery_lot() -> Dictionary:
+	var lot := selected()
+	if not lot.is_empty():
+		lot.quality = book.delivery_quality()
+	return lot
 
 
 func selected() -> Dictionary:
@@ -60,6 +108,7 @@ func panel_data() -> Dictionary:
 	}
 	if campaign.day > 0:
 		model.campaign = campaign.model()
+		model.studio = book.studio.model(book.fitted())
 	return model
 
 
@@ -74,6 +123,7 @@ func _advance() -> Dictionary:
 		return {"ok": false, "message": "请先交付并回复本单来信"}
 	if book.round_no + 1 >= campaign.start_round:
 		campaign.begin(book.demand)
+	legacy_layout = false
 	var result := book.next_order(campaign.prices, campaign.returned_id)
 	consumed_id = ""
 	progress = issued_count + 1 if book.needs_service else issued_count
@@ -82,9 +132,20 @@ func _advance() -> Dictionary:
 
 
 func transact(kind: String, id: String = "") -> Dictionary:
-	var previous: String = book.selected_id
+	var previous := book.fitted()
 	var result: Dictionary
 	match kind:
+		"bid":
+			var pair := id.split("|")
+			if pair.size() != 2 or not pair[1].is_valid_int() or pair[1].length() > 4:
+				return {"ok": false, "message": "请输入 1 至 9999 的整数报价"}
+			result = book.bid(pair[0], int(pair[1]))
+		"finish_apply":
+			var parsed := JSON.new()
+			if parsed.parse(id) != OK:
+				return {"ok": false, "message": "无法读取定制方案"}
+			result = book.customize(parsed.data)
+		"unselect": result = book.unselect(id)
 		"buy": result = book.buy(id)
 		"test": result = book.test_lot(id)
 		"select": result = book.select_lot(id)
@@ -95,23 +156,30 @@ func transact(kind: String, id: String = "") -> Dictionary:
 		_: return {"ok": false, "message": "不支持此操作"}
 	if not result.ok:
 		return result
-	if previous != book.selected_id and progress > issued_count:
-		# 切换批次只拆下末件。其余装配和原批次的检测记录都保留。
-		record_progress(issued_count)
-		result.message += "  ·  请重新装入末件"
+	_sync_quote()
+	var current := book.fitted()
+	for part in FINAL_SLOTS:
+		if previous[part] != current[part] and progress > _index_for(part):
+			record_progress(_index_for(part))
+			result.message += "  ·  请重装最后 %d 件" % (issued_count + 1 - progress)
 	return result
 
 
-func approve(order_id: String, instance_id: String, reward: int) -> Dictionary:
+func approve(order_id: String, instance_id: String, reward: int, installed: Dictionary = {}) -> Dictionary:
 	if order_id != order.id or reward != int(order.reward) or progress != issued_count + 1:
 		return {"ok": false, "message": "订单或装配进度已改变"}
 	if book.settled or instance_id.is_empty() or instance_id != book.selected_id:
 		return {"ok": false, "message": "实装批次与库存不符，请重新选货"}
-	var actual := selected()
+	var slots := book.fitted()
+	for part in ["grip", "slide"]:
+		var expected: String = slots[part] if not slots[part].is_empty() else "kit01/" + part
+		if installed.get(part, "kit01/" + part) != expected:
+			return {"ok": false, "message": "升级件与工位不符，请重新选货"}
+	var actual := _delivery_lot()
 	var result: Dictionary = book.settle(book.round_no, reward)
 	if result.ok:
 		consumed_id = instance_id
-		campaign.delivered(actual)
+		campaign.delivered(actual, _design_record())
 	elif actual.quality == "unknown" and not book.selected_good():
 		campaign.reject()
 	return result
@@ -121,6 +189,7 @@ func dump_state() -> Dictionary:
 	return {
 		"book": book.dump_state(), "progress": progress, "consumed": consumed_id,
 		"campaign": campaign.snapshot(),
+		"workshop": {"version": 4, "layout": legacy_layout, "parts": book.fitted(), "design": _design_record().get("design", {})},
 		"order_id": order.id, "reward": int(order.reward),
 	}
 
@@ -168,6 +237,17 @@ func restore(data: Dictionary) -> bool:
 		return false
 	if restored.needs_service and (n != issued_count + 1 or restored.selected_id != run.returned_id):
 		return false
+	if data.has("workshop"):
+		var stamp = data.workshop
+		if not stamp is Dictionary or not _integer(stamp.get("version"), 4, 4) or not stamp.get("layout") is bool:
+			return false
+		if not stamp.get("parts") is Dictionary or not stamp.get("design") is Dictionary:
+			return false
+		if stamp.parts != restored.fitted() or stamp.design != candidate._design_record().get("design", {}):
+			return false
+		legacy_layout = stamp.layout
+	else:
+		legacy_layout = true
 	book = restored
 	campaign = run
 	progress = int(n)
@@ -184,17 +264,18 @@ func _replay(event: Array, replies: Array) -> bool:
 	if event[0] == "settle":
 		if event.size() != 3 or not _integer(event[2], 1, 1000000) or event[2] != order.reward:
 			return false
-		var lot := selected()
+		var lot := _delivery_lot()
 		if not book.replay_entry(event):
 			return false
 		consumed_id = lot.id
-		campaign.delivered(lot)
+		campaign.delivered(lot, _design_record())
 		if campaign.pending and replies.size() > campaign.answers.size():
 			var choice = replies[campaign.answers.size()]
 			return choice is String and campaign.choose(choice).ok
 		return true
 	if not book.replay_entry(event):
 		return false
+	_sync_quote()
 	if event[0] == "reject":
 		campaign.reject()
 	return true
