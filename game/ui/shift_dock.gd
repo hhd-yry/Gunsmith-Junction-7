@@ -47,6 +47,10 @@ func render(model: Dictionary, lot: Dictionary, completed: bool, save_problem: b
 	_stock.disabled = model.settled
 	_submit.disabled = not completed
 	_submit.text = "下一单  N" if model.settled else "交付  T"
+	if model.settled and not model.get("campaign", {}).get("story", {}).is_empty():
+		_submit.text = "回应来信  N"
+	if model.get("needs_service", false):
+		_submit.text = "待拆检"
 
 
 func _label(x: int, width: int, color: Color) -> Label:

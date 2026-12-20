@@ -1,0 +1,61 @@
+{
+  "restock": 10,
+  "neutral_bounds": {
+    "standard": [540, 700],
+    "market": [260, 390],
+    "fee": [30, 70],
+    "salvage": [80, 160]
+  },
+  "tiers": [3, 6],
+  "benefits": {
+    "iron": {"label": "原厂", "target": "standard", "step": 20},
+    "rust": {"label": "散货", "target": "market", "step": 20},
+    "abbey": {"label": "检测", "target": "fee", "step": 10}
+  },
+  "opening": {
+    "headline": "七号道岔开市",
+    "detail": "桥头的信号灯亮了，两家都按牌价出货。"
+  },
+  "events": [
+    {
+      "headline": "北线加开夜车",
+      "detail": "铁垒的货提前到站，仓库腾地方让价。",
+      "standard": -50, "market": 0, "fee": 0, "salvage": -10
+    },
+    {
+      "headline": "老桥限重",
+      "detail": "北线只放空车过桥，原厂货得绕远。",
+      "standard": 50, "market": 10, "fee": 0, "salvage": 20
+    },
+    {
+      "headline": "沉船开舱",
+      "detail": "河床露出旧货舱，锈市摊上堆满了箱子。",
+      "standard": 0, "market": -40, "fee": 10, "salvage": -20
+    },
+    {
+      "headline": "河床起沙",
+      "detail": "南边的驮队迷了路，散货只剩零头。",
+      "standard": 10, "market": 30, "fee": 0, "salvage": 10
+    },
+    {
+      "headline": "修道院放水",
+      "detail": "水轮机重新转了，检测室夜班打折。",
+      "standard": 0, "market": 0, "fee": -20, "salvage": 10
+    },
+    {
+      "headline": "大坝停电",
+      "detail": "检测室点起油灯，排队的人挤到桥头。",
+      "standard": 0, "market": -10, "fee": 10, "salvage": 0
+    },
+    {
+      "headline": "废料车进站",
+      "detail": "收废料的车今夜就走，车长提价收货。",
+      "standard": 10, "market": 10, "fee": 0, "salvage": 40
+    },
+    {
+      "headline": "灰轨商队回程",
+      "detail": "返程车要腾空货架，两家都在清仓。",
+      "standard": -30, "market": -20, "fee": -10, "salvage": -30
+    }
+  ]
+}

@@ -115,8 +115,11 @@ func _restore_job() -> void:
 	if shift.book.settled:
 		# 收据已入账。仅复原显示，不能再次请求结算。
 		_assembly.submit(_order, _balance)
+	if _complete:
 		_mode = Mode.FRAME
 		_gun_root.global_transform = _inspection_transform()
+	if shift.book.needs_service:
+		_message.text = "返修原件 %s   ·   右键拆下检查，再装回原件或更换批次。" % _lot.id
 	if _lot.is_empty():
 		_message.text = "客户提供八件。按 B 采购弹匣，或按 I 从库存选用。"
 
@@ -127,7 +130,7 @@ func can_open_terminal() -> bool:
 
 func _record_progress() -> void:
 	if shift != null:
-		shift.progress = _current_index
+		shift.record_progress(_current_index)
 		progress_changed.emit()
 
 
@@ -415,6 +418,9 @@ func _evaluate() -> Array:
 func _deliver() -> void:
 	if _busy or _delivered or _mode == Mode.HELD or _mode == Mode.PART:
 		return
+	if shift != null and shift.book.needs_service:
+		_message.text = "旧件尚未拆检。在整枪检视中按右键，拆下后重新装入。"
+		return
 	var gate := Callable(shift, "approve") if shift != null else Callable()
 	var report := _assembly.submit(_order, _balance, gate)
 	match report.evaluation.status:
@@ -459,6 +465,7 @@ func _refresh(report: Dictionary = {}) -> void:
 				var grade: String = {"pass": "合格", "fail": "不合格", "unknown": "未检测"}[_lot.quality]
 				detail = "弹匣   %s\n%s\n\n批次质量   %s" % [_lot.id, _lot.name, grade]
 	_hud.lot_quality = _lot.get("quality", "")
+	_hud.needs_service = shift != null and shift.book.needs_service
 	_hud.render(_order, _current_index, _slots.size(), next_label, report.state, report.evaluation, _delivered, detail)
 
 

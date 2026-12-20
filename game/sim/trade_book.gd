@@ -16,12 +16,16 @@ var selected_id: String:
 var consumed_id: String:
 	get: return _book.consumed_id
 var credit_price: int:
-	get: return int(_rules.standard.price)
+	get: return _book.prices.standard
+var demand: Dictionary:
+	get: return _book.demand.duplicate()
+var needs_service: bool:
+	get: return _book.needs_service
 var settled: bool:
 	get: return _book.settled
 
 
-func _init() -> void:
+func _init(quote: Dictionary = {}) -> void:
 	_rules = Catalog.read_map(RULES)
 	_book = {"balance": 0, "round_no": 1, "selected_id": "", "consumed_id": "", "settled": false,
 			"offers": {}, "stock": {}, "ledger": [], "events": [],
@@ -31,30 +35,43 @@ func _init() -> void:
 		push_error("采购数据无效")
 		return
 	_book.balance = int(_rules.opening)
-	_open_order()
+	_open_order(quote)
 
 
-func _open_order() -> void:
+func _open_order(quote: Dictionary = {}, returned_id := "") -> void:
+	# 开单时锁价。旧库存保持当初的买价、回收价和检测报价。
+	_book.demand = {"standard": 0, "market": 0}
+	_book.returned_id = returned_id
+	_book.needs_service = not returned_id.is_empty()
 	_book.settled = false
 	_book.consumed_id = ""
 	_book.ledger.clear()
 	_book.totals = {"opening": balance, "purchases": 0, "fees": 0, "recycled": 0, "income": 0}
 	_book.offers.clear()
 	var lots: Array = _rules.market.lots
-	var market: Dictionary = lots[(round_no - 1) % lots.size()]
+	var market: Dictionary = lots[int(quote.get("lot", (round_no - 1) % lots.size()))]
+	_book.prices = {"standard": int(quote.get("standard", _rules.standard.price)),
+		"market": int(quote.get("market", market.price)), "fee": int(quote.get("fee", _rules.market.fee)),
+		"salvage": int(quote.get("salvage", _rules.salvage))}
 	var standard := _row("standard", "A", _rules.standard)
 	var bargain := _row("market", "B", market)
 	_book.offers[standard.id] = standard
 	_book.offers[bargain.id] = bargain
+	if needs_service:
+		var old := standard.duplicate()
+		old.merge({"id": returned_id, "source": "returned", "name": "返修原件", "price": 0,
+				"clue": "随原工单回店，只限本次返修。", "salvage": 0}, true)
+		_book.stock[returned_id] = old
+		_book.selected_id = returned_id
 
 
 func _row(source: String, prefix: String, lot: Dictionary) -> Dictionary:
 	return {
 		"id": "%s-%03d" % [prefix, round_no], "source": source, "name": _rules[source].name,
-		"price": int(lot.price if source == "market" else _rules.standard.price), "clue": lot.clue,
-		"fee": int(_rules.market.fee) if source == "market" else 0,
+		"price": _book.prices.market if source == "market" else credit_price, "clue": lot.clue,
+		"fee": _book.prices.fee if source == "market" else 0,
 		"quality": "unknown" if source == "market" else "pass",
-		"salvage": 0 if source == "credit" else int(_rules.salvage),
+		"salvage": 0 if source == "credit" else _book.prices.salvage,
 		"credit": source == "credit", "_good": lot.good if source == "market" else true,
 	}
 
@@ -83,6 +100,7 @@ func buy(id: String) -> Dictionary:
 	if balance < row.price:
 		return _deny("余额不足，无法采购")
 	_book.offers.erase(id)
+	_book.demand[row.source] += 1
 	_book.stock[id] = row
 	_book.selected_id = id
 	_post("purchases", "采购 " + id, -row.price)
@@ -119,9 +137,11 @@ func recycle(id: String) -> Dictionary:
 	var row: Dictionary = _book.stock[id]
 	if row.credit:
 		return _deny("赊领件不可回收")
+	if row.source == "returned":
+		return _deny("返修件属于客户，不可回收")
 	# 原厂报价只有一份，不能卖掉最后的保底件后又因现金太多而无法赊领。
 	if not _book.offers.has("A-%03d" % round_no) and not _has_certified_except(id):
-		if balance + row.salvage >= _rules.standard.price:
+		if balance + row.salvage >= credit_price:
 			return _deny("本单原厂件已售罄，需保留可交付的库存")
 	_book.stock.erase(id)
 	if selected_id == id:
@@ -142,13 +162,14 @@ func _on_credit() -> bool:
 
 
 func can_credit() -> bool:
-	return not settled and not _rules.is_empty() and balance < _rules.standard.price and not _has_certified_except("")
+	return not settled and not _rules.is_empty() and balance < credit_price and not _has_certified_except("")
 
 
 func take_credit() -> Dictionary:
 	if not can_credit():
 		return _deny("余额不足以购买原厂件且没有已知合格库存时可赊领")
 	var row := _row("credit", "C", _rules.credit)
+	_book.demand.standard += 1
 	_book.stock[row.id] = row
 	_book.selected_id = row.id
 	return _record(["credit"], "已领 " + row.id + "，交付时扣款")
@@ -158,11 +179,21 @@ func selected_good() -> bool:
 	return _book.stock.has(selected_id) and _book.stock[selected_id]._good
 
 
+func service_return() -> bool:
+	if settled or not needs_service:
+		return false
+	_book.needs_service = false
+	_book.events.append(["service", _book.returned_id])
+	return true
+
+
 func settle(order_no: int, reward: int) -> Dictionary:
 	if settled or order_no != round_no or reward <= 0 or not _money(reward) or not _money(balance + reward):
 		return _deny("委托已结算或单据无效")
 	if not _book.stock.has(selected_id):
 		return _deny("请先选用一件库存")
+	if needs_service:
+		return _deny("返修件尚未拆检，请先拆下末件")
 	var row: Dictionary = _book.stock[selected_id]
 	if not row._good:
 		if row.quality == "unknown":
@@ -176,16 +207,18 @@ func settle(order_no: int, reward: int) -> Dictionary:
 	_post("income", "委托报酬", reward)
 	_book.consumed_id = selected_id
 	_book.stock.erase(selected_id)
+	# 换上新件时也必须把旧件一并归还客户。
+	_book.stock.erase(_book.returned_id)
 	_book.selected_id = ""
 	_book.settled = true
 	return _record(["settle", order_no, reward], "已收款 %d 信用点" % reward)
 
 
-func next_order() -> Dictionary:
+func next_order(quote: Dictionary = {}, returned_id := "") -> Dictionary:
 	if not settled:
 		return _deny("请先完成当前委托")
 	_book.round_no += 1
-	_open_order()
+	_open_order(quote, returned_id)
 	return _record(["next"], "已接第 %d 单" % round_no)
 
 
@@ -233,20 +266,26 @@ func restore(data: Dictionary, reward_for_order: Callable = Callable()) -> bool:
 	# 在独立账簿中重放，任一步不合法都不影响正在玩的班次。
 	var candidate = get_script().new()
 	for event in data.events:
-		if not event is Array or not candidate._replay(event):
+		if not event is Array or not candidate.replay_entry(event):
 			return false
 		if event[0] == "settle" and reward_for_order.is_valid():
 			if event[2] != reward_for_order.call(candidate.round_no):
 				return false
-	if candidate.round_no != data.round_no or candidate.balance != data.balance:
-		return false
-	if candidate.selected_id != data.selected_id or candidate.settled != data.settled:
+	if not candidate.matches(data):
 		return false
 	_book = candidate._book
 	return true
 
 
-func _replay(event: Array) -> bool:
+func matches(data: Dictionary) -> bool:
+	return _money(data.get("version")) and data.version == _rules.version \
+		and _money(data.get("round_no")) and round_no == data.round_no \
+		and _money(data.get("balance")) and balance == data.balance \
+		and data.get("selected_id") is String and data.selected_id == selected_id \
+		and data.get("settled") is bool and data.settled == settled
+
+
+func replay_entry(event: Array) -> bool:
 	if event.is_empty() or not event[0] is String:
 		return false
 	match event[0]:
@@ -260,6 +299,7 @@ func _replay(event: Array) -> bool:
 		return false
 	var id: String = event[1]
 	match event[0]:
+		"service": return id == _book.returned_id and service_return()
 		"buy": return buy(id).ok
 		"test": return test_lot(id).ok
 		"select": return select_lot(id).ok

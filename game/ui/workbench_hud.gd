@@ -21,6 +21,7 @@ var readout: RichTextLabel
 var message: Label
 var trading := false
 var lot_quality := ""
+var needs_service := false
 var _mode_title: Label
 var _hint: Label
 var _faction: Label
@@ -151,6 +152,8 @@ func render(
 			"尚未装全   ·   已装 %.0f g" % float(state.get("mass", 0)))
 	elif delivered:
 		readout.text = _headline("已交付", GOOD) + "订单验收通过"
+	elif needs_service:
+		readout.text = _headline("返修  ·  拆检旧件", GOLD) + "右键拆下，重新装入或换货"
 	elif trading and lot_quality == "fail":
 		readout.text = _headline("弹匣批次不合格", BAD) + "按 I 换货，可保留其他八件"
 	elif status == "rejected":

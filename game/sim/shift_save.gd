@@ -2,7 +2,8 @@ extends RefCounted
 ## 单进程本地自动存档。只检查外层格式，订单及交易状态由调用方验证。
 
 const VERSION := 2
-const DEFAULT_PATH := "user://gj7-shift-v2.json"
+const DEFAULT_PATH := "user://gj7-shift-v3.json"
+const PREVIOUS_PATH := "user://gj7-shift-v2.json"
 
 var _path: String
 var _error := ""

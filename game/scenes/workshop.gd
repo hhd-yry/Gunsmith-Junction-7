@@ -9,7 +9,9 @@ const Bench := preload("res://scenes/main.tscn")
 const Audio := preload("res://ui/bench_audio.gd")
 
 var save_path := Storage.DEFAULT_PATH
-var shift := Session.new()
+var previous_path := ""
+@export var campaign_seed := 0
+var shift: Session
 var terminal := Terminal.new()
 var dock := Dock.new()
 var _sound := Audio.new()
@@ -21,6 +23,7 @@ var _read_only := false
 
 
 func _ready() -> void:
+	shift = Session.new(campaign_seed)
 	add_child(_sound)
 	add_child(terminal)
 	add_child(dock)
@@ -39,14 +42,24 @@ func _resume() -> String:
 	if save_path.is_empty():
 		return ""
 	_store = Storage.new(save_path)
-	if not _store.has_data():
+	var source := _store
+	if not source.has_data():
+		var previous := Storage.PREVIOUS_PATH if save_path == Storage.DEFAULT_PATH else previous_path
+		if previous.is_empty():
+			return ""
+		source = Storage.new(previous)
+	if not source.has_data():
 		return ""
 	var fallback := false
-	for snapshot in _store.load_candidates():
+	for snapshot in source.load_candidates():
 		if shift.restore(snapshot):
-			var title := "已从备份恢复" if fallback or not _store.last_error.is_empty() else "已继续上次进度"
+			if shift.campaign.day == 0:
+				return "已继承原工单与库存。完成后接下一单，开始《回程票》。"
+			var title := "已从备份恢复" if fallback or not source.last_error.is_empty() else "已继续上次进度"
 			return "%s   ·   第 %d 单   ·   装配 %d / 9" % [title, shift.book.round_no, shift.progress]
 		fallback = true
+	if source != _store:
+		return "旧版存档无法读取，已保留原文件。本次使用独立新档。"
 	# 不覆盖无法识别的旧档。仍可在内存中体验完整流程。
 	_read_only = true
 	_save_problem = true
@@ -61,7 +74,7 @@ func _persist() -> void:
 
 
 func _update_dock() -> void:
-	dock.render(shift.panel_data(), shift.selected(), shift.progress > shift.issued_count, _save_problem)
+	dock.render(shift.panel_data(), shift.selected(), shift.progress > shift.issued_count and not shift.book.needs_service, _save_problem)
 
 
 func _open(tab: String, notice := "") -> void:
@@ -73,7 +86,12 @@ func _open(tab: String, notice := "") -> void:
 		bench = null
 	dock.hide()
 	Input.set_default_cursor_shape(Input.CURSOR_ARROW)
-	_page = "ledger" if shift.book.settled else tab
+	_page = tab
+	if shift.book.settled and tab in ["shop", "stock"]:
+		_page = "ledger"
+	if shift.campaign.day == 0 and tab in ["radio", "standing"]:
+		_page = "ledger"
+		notice = "下一单开启《回程票》后可查看电台和声望。"
 	if _save_problem:
 		notice += "   本轮未存档。"
 	terminal.present(shift.panel_data(), _page, notice)
@@ -96,15 +114,19 @@ func _trade(kind: String, id: String = "") -> void:
 	if not terminal.visible:
 		return
 	match kind:
-		"shop", "stock", "ledger":
+		"shop", "stock", "ledger", "radio", "standing":
 			_open(kind)
 			return
+		"next":
+			if shift.campaign.pending:
+				_open("story")
+				return
 		"bench":
 			_to_bench()
 			return
 		"restart":
 			if _page == "ledger" and terminal.confirming:
-				var fresh := Session.new()
+				var fresh := Session.new(campaign_seed)
 				if _store != null and (_read_only or not _store.save(fresh.dump_state())):
 					_open("ledger", "无法保存新进度，已保留当前工单。")
 					return
@@ -118,7 +140,13 @@ func _trade(kind: String, id: String = "") -> void:
 		_persist()
 		if kind == "next":
 			_page = "shop"
-			result.message += "。客户已预装八件，可选用上单库存。"
+			if shift.book.needs_service:
+				_page = "stock"
+				result.message = "原件 %s 已装在返修品上。去工位右键拆下，再装回原件或换件。" % shift.book.selected_id
+			else:
+				result.message += "。客户已预装八件。按 J 查看今日电台和行情。"
+		elif kind == "choose":
+			_page = "ledger"
 		elif kind in ["buy", "select", "credit"]:
 			_page = "stock"
 	else:
@@ -142,7 +170,7 @@ func _navigate(destination: String) -> void:
 			_next()
 		else:
 			bench._deliver()
-	elif destination in ["shop", "stock", "ledger"]:
+	elif destination in ["shop", "stock", "ledger", "radio", "standing"]:
 		_open(destination)
 
 
@@ -162,7 +190,7 @@ func _input(event: InputEvent) -> void:
 			_open("ledger")
 			get_viewport().set_input_as_handled()
 		return
-	var tab: String = {KEY_B: "shop", KEY_I: "stock", KEY_L: "ledger"}.get(event.keycode, "")
+	var tab: String = {KEY_B: "shop", KEY_I: "stock", KEY_L: "ledger", KEY_J: "radio", KEY_K: "standing"}.get(event.keycode, "")
 	if not tab.is_empty():
 		if terminal.visible:
 			_open(tab)
@@ -171,7 +199,10 @@ func _input(event: InputEvent) -> void:
 	elif event.keycode == KEY_N and shift.book.settled:
 		_next()
 	elif terminal.visible and event.keycode == KEY_ESCAPE:
-		_to_bench()
+		if _page == "story":
+			_open("ledger")
+		else:
+			_to_bench()
 	elif terminal.visible and event.keycode == KEY_F11:
 		var full := DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN
 		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED if full else DisplayServer.WINDOW_MODE_FULLSCREEN)

@@ -3,11 +3,13 @@ extends RefCounted
 ## 班次只保存两者之间的绑定和跨单进度。每单最后一个槽由玩家供货。
 
 const Book := preload("res://sim/trade_book.gd")
+const Campaign := preload("res://sim/campaign.gd")
 const Catalog := preload("res://sim/part_catalog.gd")
 const JOBS_PATH := "res://data/orders/workshop.json"
 const SUPPLIED_ID := "magazine"
 
-var book := Book.new()
+var book: Book
+var campaign: Campaign
 var _jobs: Array = Catalog.read_map(JOBS_PATH).get("jobs", [])
 var _base_order := Catalog.read_map(Catalog.ORDER)
 var progress := 0
@@ -16,10 +18,14 @@ var issued_count: int
 var order: Dictionary
 
 
-func _init() -> void:
+func _init(seed_number := 0, first_round := 1) -> void:
 	var kit := Catalog.load_kit()
 	assert(not kit.is_empty() and kit.slots.back().id == SUPPLIED_ID)
 	issued_count = kit.slots.size() - 1
+	campaign = Campaign.new(seed_number if seed_number > 0 else randi_range(1, 2147483647), first_round)
+	if first_round == 1:
+		campaign.begin({})
+	book = Book.new(campaign.prices)
 	_update_order()
 
 
@@ -27,12 +33,8 @@ func _job(round_no: int) -> Dictionary:
 	return _jobs[(round_no - 1) % _jobs.size()]
 
 
-func _expected_reward(round_no: int) -> int:
-	return int(_job(round_no).reward)
-
-
 func _update_order() -> void:
-	var template := _job(book.round_no)
+	var template := campaign.contract if campaign.day > 0 else _job(book.round_no)
 	order = template.duplicate(true)
 	order.id = "workshop-%06d" % book.round_no
 	order.spec = _base_order.spec.duplicate(true)
@@ -48,13 +50,35 @@ func selected() -> Dictionary:
 
 
 func panel_data() -> Dictionary:
-	return {
+	var model := {
 		"balance": book.balance, "round_no": book.round_no, "customer": order.customer,
 		"credit_price": book.credit_price,
+		"needs_service": book.needs_service,
 		"reward": int(order.reward), "selected_id": book.selected_id, "settled": book.settled,
 		"can_credit": book.can_credit(), "offers": book.offers(), "stock": book.stock(),
 		"summary": book.summary(), "ledger": book.ledger(), "progress": progress,
 	}
+	if campaign.day > 0:
+		model.campaign = campaign.model()
+	return model
+
+
+func record_progress(count: int) -> void:
+	if book.needs_service and count <= issued_count:
+		book.service_return()
+	progress = count
+
+
+func _advance() -> Dictionary:
+	if not book.settled or campaign.pending:
+		return {"ok": false, "message": "请先交付并回复本单来信"}
+	if book.round_no + 1 >= campaign.start_round:
+		campaign.begin(book.demand)
+	var result := book.next_order(campaign.prices, campaign.returned_id)
+	consumed_id = ""
+	progress = issued_count + 1 if book.needs_service else issued_count
+	_update_order()
+	return result
 
 
 func transact(kind: String, id: String = "") -> Dictionary:
@@ -66,17 +90,14 @@ func transact(kind: String, id: String = "") -> Dictionary:
 		"select": result = book.select_lot(id)
 		"recycle": result = book.recycle(id)
 		"credit": result = book.take_credit()
-		"next": result = book.next_order()
+		"choose": return campaign.choose(id)
+		"next": return _advance()
 		_: return {"ok": false, "message": "不支持此操作"}
 	if not result.ok:
 		return result
-	if kind == "next":
-		consumed_id = ""
-		progress = issued_count
-		_update_order()
-	elif previous != book.selected_id and progress > issued_count:
+	if previous != book.selected_id and progress > issued_count:
 		# 切换批次只拆下末件。其余装配和原批次的检测记录都保留。
-		progress = issued_count
+		record_progress(issued_count)
 		result.message += "  ·  请重新装入末件"
 	return result
 
@@ -86,15 +107,20 @@ func approve(order_id: String, instance_id: String, reward: int) -> Dictionary:
 		return {"ok": false, "message": "订单或装配进度已改变"}
 	if book.settled or instance_id.is_empty() or instance_id != book.selected_id:
 		return {"ok": false, "message": "实装批次与库存不符，请重新选货"}
+	var actual := selected()
 	var result: Dictionary = book.settle(book.round_no, reward)
 	if result.ok:
 		consumed_id = instance_id
+		campaign.delivered(actual)
+	elif actual.quality == "unknown" and not book.selected_good():
+		campaign.reject()
 	return result
 
 
 func dump_state() -> Dictionary:
 	return {
 		"book": book.dump_state(), "progress": progress, "consumed": consumed_id,
+		"campaign": campaign.snapshot(),
 		"order_id": order.id, "reward": int(order.reward),
 	}
 
@@ -105,21 +131,74 @@ func restore(data: Dictionary) -> bool:
 	var n = data.get("progress")
 	if not (n is int or n is float) or not is_finite(n) or n < 0 or n > issued_count + 1 or int(n) != n:
 		return false
-	var candidate := Book.new()
-	if not candidate.restore(data.book, _expected_reward):
+	var saved: Dictionary = data.book
+	if saved.size() != 6 or not saved.get("events") is Array or not _integer(saved.get("round_no"), 1, 2147483646):
 		return false
-	var job := _job(candidate.round_no)
-	if not data.get("order_id") is String or data.order_id != "workshop-%06d" % candidate.round_no:
-		return false
-	if not (data.get("reward") is int or data.get("reward") is float) or data.reward != job.reward:
-		return false
-	if candidate.settled:
-		if data.consumed != candidate.consumed_id or n != issued_count + 1 or candidate.summary().income != job.reward:
+	# 二阶段旧档完整保留当前合同及历史报价，在下一单再进入新章节。
+	var start := int(saved.round_no) + 1
+	var seed_number := campaign.seed_value
+	var replies: Array = []
+	if data.has("campaign"):
+		if not data.campaign is Dictionary:
 			return false
-	elif not data.consumed.is_empty() or (n > issued_count and candidate.selected_id.is_empty()):
+		var meta: Dictionary = data.campaign
+		if not _integer(meta.get("seed"), 1, 2147483647) or not _integer(meta.get("first"), 1, start):
+			return false
+		if not meta.get("answers") is Array or not meta.get("rep") is Dictionary:
+			return false
+		seed_number = int(meta.seed)
+		start = int(meta.first)
+		replies = meta.answers
+	var candidate = get_script().new(seed_number, start)
+	for event in saved.events:
+		if not event is Array or not candidate._replay(event, replies):
+			return false
+	var restored: Book = candidate.book
+	var run: Campaign = candidate.campaign
+	if data.has("campaign") and not run.matches(data.campaign):
 		return false
-	book = candidate
+	if not restored.matches(saved) or not data.get("order_id") is String or data.order_id != candidate.order.id:
+		return false
+	if not _integer(data.get("reward"), 1, 1000000) or data.reward != candidate.order.reward:
+		return false
+	if restored.settled:
+		if data.consumed != restored.consumed_id or n != issued_count + 1:
+			return false
+	elif not data.consumed.is_empty() or (n > issued_count and restored.selected_id.is_empty()):
+		return false
+	if restored.needs_service and (n != issued_count + 1 or restored.selected_id != run.returned_id):
+		return false
+	book = restored
+	campaign = run
 	progress = int(n)
 	consumed_id = data.consumed
 	_update_order()
 	return true
+
+
+func _replay(event: Array, replies: Array) -> bool:
+	if event.is_empty() or not event[0] is String:
+		return false
+	if event[0] == "next":
+		return event.size() == 1 and _advance().ok
+	if event[0] == "settle":
+		if event.size() != 3 or not _integer(event[2], 1, 1000000) or event[2] != order.reward:
+			return false
+		var lot := selected()
+		if not book.replay_entry(event):
+			return false
+		consumed_id = lot.id
+		campaign.delivered(lot)
+		if campaign.pending and replies.size() > campaign.answers.size():
+			var choice = replies[campaign.answers.size()]
+			return choice is String and campaign.choose(choice).ok
+		return true
+	if not book.replay_entry(event):
+		return false
+	if event[0] == "reject":
+		campaign.reject()
+	return true
+
+
+static func _integer(value: Variant, low: int, high: int) -> bool:
+	return (value is int or value is float) and is_finite(value) and value >= low and value <= high and int(value) == value
