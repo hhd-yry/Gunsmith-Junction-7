@@ -1,6 +1,6 @@
 # 素材规范（ASSET SPEC）
 
-> 用途：交给负责建模的 AI 或建模人员，作为唯一交付标准。
+> 下文为早期通用风格草案。当前九件手枪美术统一使用包围盒中心作为原点，适用[美术工具说明](../tools/modeling/README.md)与[布局清单](../game/data/parts/pistol_layout.json)。
 > 风格：**写实像素风**（Realistic Pixel）
 > 最后更新：2026-12-08
 

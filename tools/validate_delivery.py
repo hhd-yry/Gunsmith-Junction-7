@@ -2,13 +2,15 @@
 """交付件独立校验器。
 
 不复用 tools/modeling 的任何代码，直接解析 .glb 二进制，
-按 docs/MODELING-BRIEF.md 的硬约束逐项核对。
+读取共享布局后，独立测量 GLB 内的三角网格。
 
 用法：
     python tools/validate_delivery.py            # 校验 delivery/ 下所有已交付文件
+    python tools/validate_delivery.py --strict   # 完整交付及引擎目录一致性
     python tools/validate_delivery.py barrel     # 只校验指定件
 """
 
+import argparse
 import json
 import struct
 import sys
@@ -19,18 +21,31 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 DELIVERY = ROOT / "delivery"
 
-# 来自 docs/MODELING-BRIEF.md 第 2 节，必须与 game/scenes/main.gd 的 _pistol_slots() 一致
-SPEC = {
-    "grip":          {"cn": "握把",     "size": (34, 76, 28),   "offset": (-48, -47, 0)},
-    "frame":         {"cn": "套筒座",   "size": (140, 32, 26),  "offset": (0, 0, 0)},
-    "trigger":       {"cn": "扳机组",   "size": (26, 26, 14),   "offset": (-8, -30, 0)},
-    "barrel":        {"cn": "枪管",     "size": (105, 18, 18),  "offset": (50, 20, 0)},
-    "recoil_spring": {"cn": "复进簧",   "size": (78, 12, 12),   "offset": (30, 2, 0)},
-    "slide":         {"cn": "套筒",     "size": (195, 30, 28),  "offset": (30, 40, 0)},
-    "firing_pin":    {"cn": "击针",     "size": (48, 8, 8),     "offset": (-40, 40, 0)},
-    "extractor":     {"cn": "抽壳钩",   "size": (20, 10, 6),    "offset": (110, 40, 12)},
-    "magazine":      {"cn": "弹匣",     "size": (26, 70, 20),   "offset": (-48, -50, 0)},
+GAME_MODELS = ROOT / "game/art/models"
+LAYOUT = ROOT / "game/data/parts/pistol_layout.json"
+PART_NAMES = {
+    "grip": "握把", "frame": "套筒座", "trigger": "扳机组", "barrel": "枪管",
+    "recoil_spring": "复进簧", "slide": "套筒", "firing_pin": "击针",
+    "extractor": "抽壳钩", "magazine": "弹匣",
 }
+
+
+def load_spec() -> dict:
+    slots = json.loads(LAYOUT.read_text(encoding="utf-8"))
+    if set(slots) != set(PART_NAMES):
+        raise ValueError(f"部件 ID 不匹配：{sorted(set(PART_NAMES) ^ set(slots))}")
+    result = {}
+    for sid, item in slots.items():
+        size = np.asarray(item["size_mm"], dtype=float)
+        offset = np.asarray(item["offset_mm"], dtype=float)
+        if (size.shape != (3,) or offset.shape != (3,) or not np.isfinite(size).all()
+                or not np.isfinite(offset).all() or (size <= 0).any()):
+            raise ValueError(f"{sid} 的布局参数非法")
+        result[sid] = {"cn": PART_NAMES[sid], "size": size, "offset": offset}
+    return result
+
+
+SPEC = load_spec()
 
 SIZE_TOLERANCE = 0.05      # 尺寸误差上限 5%
 CENTER_TOLERANCE_MM = 3.0  # 原点离包围盒中心不超过 3mm
@@ -53,6 +68,8 @@ def read_glb(path: Path):
     if version != 2:
         raise ValueError(f"glTF 版本 {version}，需要 2")
 
+    if total != len(data):
+        raise ValueError("GLB 长度与文件不一致")
     gltf, binary = None, None
     offset = 12
     while offset + 8 <= total:
@@ -65,8 +82,8 @@ def read_glb(path: Path):
         elif chunk_type == CHUNK_BIN:
             binary = chunk
 
-    if gltf is None:
-        raise ValueError("缺少 JSON 块")
+    if gltf is None or binary is None:
+        raise ValueError("缺少 JSON 或 BIN 块")
     return gltf, binary
 
 
@@ -113,15 +130,29 @@ def collect_meshes(gltf: dict):
     return out
 
 
-def accessor_minmax(gltf: dict, accessor_index: int):
-    acc = gltf["accessors"][accessor_index]
-    if "min" not in acc or "max" not in acc:
-        raise ValueError("POSITION 访问器缺少 min/max，无法校验包围盒")
-    return np.array(acc["min"], dtype=np.float64), np.array(acc["max"], dtype=np.float64)
+def vertex_positions(gltf: dict, binary: bytes, index: int) -> np.ndarray:
+    """读取实际顶点。仅支持当前美术管线使用的非稀疏 float32 VEC3。"""
+    acc = gltf["accessors"][index]
+    if acc["type"] != "VEC3" or acc["componentType"] != 5126 or "sparse" in acc:
+        raise ValueError("不支持的 POSITION 格式")
+    view = gltf["bufferViews"][acc["bufferView"]]
+    start = view.get("byteOffset", 0)
+    offset = acc.get("byteOffset", 0)
+    stride = view.get("byteStride", 12)
+    count = acc["count"]
+    if (view["buffer"] != 0 or start < 0 or offset < 0 or count < 1 or stride < 12
+            or offset + stride * (count - 1) + 12 > view["byteLength"]
+            or start + view["byteLength"] > len(binary)):
+        raise ValueError("POSITION 数据范围非法")
+    points = np.ndarray((count, 3), dtype="<f4", buffer=binary,
+                        offset=start + offset, strides=(stride, 4))
+    if not np.isfinite(points).all():
+        raise ValueError("顶点包含非有限数值")
+    return points
 
 
 def measure(path: Path) -> dict:
-    gltf, _ = read_glb(path)
+    gltf, binary = read_glb(path)
 
     lo = np.full(3, np.inf)
     hi = np.full(3, -np.inf)
@@ -140,20 +171,21 @@ def measure(path: Path) -> dict:
             has_normal = has_normal and ("NORMAL" in attrs)
             has_uv = has_uv and ("TEXCOORD_0" in attrs)
 
-            a_lo, a_hi = accessor_minmax(gltf, attrs["POSITION"])
+            if prim.get("mode", 4) != 4:
+                raise ValueError("需要三角形图元")
+            positions = vertex_positions(gltf, binary, attrs["POSITION"])
+            points = positions @ world[:3, :3].T + world[:3, 3]
+            if not np.isfinite(points).all():
+                raise ValueError("变换产生非有限数值")
+            lo = np.minimum(lo, points.min(axis=0))
+            hi = np.maximum(hi, points.max(axis=0))
+            count = gltf["accessors"][prim.get("indices", attrs["POSITION"])]["count"]
+            if count % 3:
+                raise ValueError("三角形索引数量非法")
+            triangles += count // 3
 
-            # 八个角点变换到世界坐标
-            for cx in (a_lo[0], a_hi[0]):
-                for cy in (a_lo[1], a_hi[1]):
-                    for cz in (a_lo[2], a_hi[2]):
-                        p = world @ np.array([cx, cy, cz, 1.0])
-                        lo = np.minimum(lo, p[:3])
-                        hi = np.maximum(hi, p[:3])
-
-            if "indices" in prim:
-                triangles += gltf["accessors"][prim["indices"]]["count"] // 3
-            else:
-                triangles += gltf["accessors"][attrs["POSITION"]]["count"] // 3
+    if primitives == 0:
+        raise ValueError("无网格图元")
 
     return {
         "lo": lo,
@@ -219,7 +251,16 @@ def check(part_id: str, info: dict) -> list:
 
 
 def main(argv: list) -> int:
-    targets = argv[1:] if len(argv) > 1 else sorted(SPEC.keys())
+    parser = argparse.ArgumentParser(description="检查游戏 GLB 交付件")
+    parser.add_argument("--strict", action="store_true", help="检查完整清单及游戏资源副本")
+    parser.add_argument("parts", nargs="*", help="只检查指定部件")
+    args = parser.parse_args(argv[1:])
+    if args.strict and args.parts:
+        parser.error("--strict 要求检查完整清单，不接受指定部件")
+    targets = args.parts or sorted(SPEC)
+    if not set(targets) <= set(SPEC):
+        parser.error(f"未知部件：{sorted(set(targets) - set(SPEC))}")
+    measured = {}
     delivered, missing, failed = [], [], []
 
     print(f"校验目录：{DELIVERY}\n")
@@ -240,6 +281,11 @@ def main(argv: list) -> int:
             continue
 
         problems = check(part_id, info)
+        measured[part_id] = info
+        if args.strict:
+            runtime = GAME_MODELS / path.name
+            if not runtime.is_file() or runtime.read_bytes() != path.read_bytes():
+                problems.append(f"游戏目录缺少或未同步 {path.name}")
         cn = SPEC[part_id]["cn"]
         size = info["size_mm"]
         center = info["center_mm"]
@@ -263,13 +309,21 @@ def main(argv: list) -> int:
         lo = np.full(3, np.inf)
         hi = np.full(3, -np.inf)
         for part_id in passed:
-            info = measure(DELIVERY / f"{part_id}.glb")
+            info = measured[part_id]
             offset = np.array(SPEC[part_id]["offset"], dtype=np.float64)
             lo = np.minimum(lo, info["lo"] * 1000.0 + offset)
             hi = np.maximum(hi, info["hi"] * 1000.0 + offset)
         total = hi - lo
         print(f"  已装部件合计：{total[0]:.0f} × {total[1]:.0f} × {total[2]:.0f} mm")
-        print(f"  参考：Glock 17 约 186 × 132 × 33 mm")
+        print(f"  总计 {sum(measured[p]['triangles'] for p in passed)} 个三角面")
+    if args.strict and len(delivered) == len(SPEC):
+        # 检查整体上缘是否出现透光缝，底端两层装饰是否对齐。
+        for a, b, face in (("frame", "slide", "hi"), ("grip", "magazine", "lo")):
+            y1 = measured[a][face][1] * 1000 + SPEC[a]["offset"][1]
+            y2 = measured[b]["lo"][1] * 1000 + SPEC[b]["offset"][1]
+            if abs(y1 - y2) > 0.05:
+                print(f"轮廓错位：{a} 与 {b}")
+                failed.append(f"{a}/{b}")
 
     print("\n" + "=" * 96)
     print(f"通过 {len(delivered)} 件：{', '.join(delivered) if delivered else '无'}")
@@ -278,7 +332,7 @@ def main(argv: list) -> int:
     if missing:
         print(f"未交付 {len(missing)} 件：{', '.join(missing)}")
 
-    return 0 if not failed else 1
+    return int(bool(failed or (missing and (args.strict or args.parts))))
 
 
 if __name__ == "__main__":

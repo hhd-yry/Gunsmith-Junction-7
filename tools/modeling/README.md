@@ -1,83 +1,38 @@
-# 程序化建模工具
+# 旧七号道岔 · 低模美术工具
 
-用代码生成 `docs/MODELING-BRIEF.md` 里的手枪部件 `.glb`，不依赖 Blender。
-几何体、UV、法线都由 Python 生成；导出后重新读回文件做自检，并渲染预览图。
+游戏里的九个部件都有独立的 GLB。整体效果见[装配预览](preview/assembly_context.png)。这张图由软件渲染器生成，实际光照与材质请在 Godot 中确认。
 
-## 环境
+## 生成和校验
 
-- Python 3.12（只在 3.12 上测试过）
-- numpy
-- Pillow
+在仓库根目录运行。使用 Python 3.12 或 3.13，依赖 NumPy 与 Pillow。
 
-## 用法
-
-在 `tools/modeling` 目录下：
-
-```
-python build.py                # 全部已实现的部件
-python build.py barrel slide   # 只生成指定部件
+```sh
+python -X utf8 tools/modeling/build.py frame trigger
+python -X utf8 tools/validate_delivery.py frame trigger
 ```
 
-| 输出 | 说明 |
-|---|---|
-| `delivery/<id>.glb` | 部件模型 |
-| `tools/modeling/preview/<id>_preview.png` | 三视图 + 尺寸标注 |
-| `tools/modeling/preview/assembly_context.png` | 已实现部件装进 9 个槽位后的样子，其余为占位包围盒 |
+生成器默认只写入 `delivery/` 和 `tools/modeling/preview/`。省略部件名会生成全部九件。加上 `--sync` 后，本次指定的部件全部自检通过才会复制到 `game/art/models/`。修改过的游戏模型需要 Godot 重新导入。
 
-命令对每个部件按需求书第 8 节的验收清单逐项自检，并用射线探针核对特征位置；有未通过项时退出码为 1。
+```sh
+python -X utf8 tools/modeling/build.py --sync
+python -X utf8 tools/validate_delivery.py --strict
+```
 
-## 目录
+严格模式用于发布前检查。它要求九件齐全，校验布局与模型的匹配度、关键轮廓的对齐情况，并逐字节比对交付目录和游戏目录。失败返回非零退出码。开发期间可不加参数检查已经交付的文件。显式指定部件时，缺件也算失败。
 
-| 文件 | 作用 |
-|---|---|
-| `build.py` | 入口：生成 → 导出 → 自检 → 出预览图；9 个部件的形体定义也在其中 |
-| `gj7lib/specs.py` | 9 个槽位的包围盒、中心偏移、颜色；面数范围和尺寸容差 |
-| `gj7lib/mesh.py` | 网格构建器；`add_lathe` 回转体、`ring_sequence` 沿一串闭合环放样 |
-| `gj7lib/uv.py` | 把 UV 岛排进 0–1，互不重叠 |
-| `gj7lib/glb.py` | GLB 写出、读回、自检 |
-| `gj7lib/render.py` | 预览图用的软件光栅器（正交相机 + Z 缓冲） |
+## 布局和预览
 
-## 约定
+- [pistol_layout.json](../../game/data/parts/pistol_layout.json) 是游戏和美术工具共用的布局清单。每个 ID 对应 `size_mm` 和 `offset_mm` 三维向量，允许小数。所有 GLB 使用包围盒中心作为局部原点，写出时转换为米。历史设计稿中的布局仅供回顾。
+- [gj7lib/specs.py](gj7lib/specs.py) 读取清单并补上中文名与调色板。[build.py](build.py) 负责各部件造型、轮廓探针和预览。合成图由当前生成器计算，已发布资产请另用严格模式校验。
+- [gj7lib/glb.py](gj7lib/glb.py) 从写出的文件读回网格，检查法线、流形、UV、尺寸和面数等。[validate_delivery.py](../validate_delivery.py) 独立解析 GLB 中的实际顶点并应用节点变换。
+- 新的套筒座底部包含一体式装饰环。新增的扳机组使用铜色月牙轮廓，与灰色主体区分开。预览时检查侧面空隙、颜色闪烁及主体上下缘是否连接。
 
-- 坐标：+X 枪口、+Y 上、+Z 枪身右侧。形体按装配坐标用毫米书写，落盘换算成米。
-- 原点在包围盒中心，由 `Mesh.recenter()` 居中。
-- 尺寸不靠缩放凑数：形体直接按包围盒设计，自检量出实际尺寸后与 `specs.py` 比对（容差 5%）。
-- 每个部件是一个封闭流形，没有内部面，也不靠多个零件互相穿插拼出来。
-- 预览图只供人眼检查；是否合格以 `glb.check_glb()` 的结果为准。
+## 单件预览
 
-### 握把的倾角
-
-需求书写握把"约 20°"，但包围盒只有 34 mm 宽，里面还要容下 26 mm 宽的弹匣，
-20° 倾角下握把只剩 3–4 mm 厚。实际做法是后缘下段后倾约 10.2°、前缘约 5.6°，
-上段后缘向后收成虎口弧线；弹匣井按竖直的弹匣留出。
-
-### 握把与弹匣的配合
-
-`docs/DELIVERY-REVIEW-01.md` 把握把改成 34 × 76 × 28、弹匣改成 26 × 70 × 20 之后，
-弹匣底和握把底同在 Y = −85，底板没有空间露在握把下方。做法是：
-握把底部开一个 6.25 mm 深的底板槽（后壁、两侧壁，前端敞开），底板嵌在槽里，
-前端伸出握把前缘约 3.2 mm；底板上方是 14 × 19 mm 的弹匣井，井深 64 mm。
-
-## 新增一个部件
-
-1. 在 `build.py` 里加 `build_<id>()`，返回 `Mesh`。现有两种形体：`add_lathe`（绕 X 轴的回转体）、
-   `ring_sequence`（给一串点数相同的闭合环，自动连面、封口、算硬边 / 平滑法线；可用 `skip` 在指定位置开口）。
-2. 在 `PARTS` 里登记，并在 `PROBES` 里写上要核对的特征（射线起点、方向、设计值）。
-3. 运行 `python build.py <id>`，确认自检全部通过。
-
-放样时相邻两环的点到点对应必须"不交叉"，否则会出现自相交的蝴蝶结面；
-自检里的射线奇偶检验会把这类面报成"法线朝内"。
-
-## 当前进度
-
-| 部件 | 状态 | 三角面 |
-|---|---|---|
-| `barrel` 枪管 | 试样，已通过 | 440 |
-| `slide` 套筒 | 第一批，已通过 | 1152 |
-| `frame` 套筒座 | 第一批，已通过 | 400 |
-| `grip` 握把 | 按 DELIVERY-REVIEW-01 重做为 34 × 76 × 28 | 976 |
-| `magazine` 弹匣 | 按 DELIVERY-REVIEW-01 新做为 26 × 70 × 20 | 408 |
-| `trigger` 扳机组 | 未实现 | |
-| `recoil_spring` 复进簧 | 未实现 | |
-| `firing_pin` 击针 | 未实现 | |
-| `extractor` 抽壳钩 | 未实现 | |
+| 部件 | 三角面 | 部件 | 三角面 |
+|---|---:|---|---:|
+| [握把](preview/grip_preview.png) | 976 | [套筒座](preview/frame_preview.png) | 736 |
+| [扳机组](preview/trigger_preview.png) | 304 | [枪管](preview/barrel_preview.png) | 440 |
+| [复进簧](preview/recoil_spring_preview.png) | 780 | [套筒](preview/slide_preview.png) | 1152 |
+| [击针](preview/firing_pin_preview.png) | 400 | [抽壳钩](preview/extractor_preview.png) | 368 |
+| [弹匣](preview/magazine_preview.png) | 408 | 总计 | 5564 |

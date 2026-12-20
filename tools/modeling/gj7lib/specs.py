@@ -1,19 +1,28 @@
-"""部件规格：数据来自 docs/MODELING-BRIEF.md；握把与弹匣已按 docs/DELIVERY-REVIEW-01.md 第 3 节修订。
+"""游戏和美术工具共用布局。GLB 采用包围盒中心作为原点。"""
+import json
+from pathlib import Path
 
-坐标系：+X 枪口方向，+Y 上方，+Z 枪身右侧；1 单位 = 1 米。
-"""
 
-# (id, 中文名, 包围盒 X×Y×Z 毫米, 中心偏移毫米, 占位件颜色)
+LAYOUT_PATH = Path(__file__).resolve().parents[3] / "game/data/parts/pistol_layout.json"
+LAYOUT = json.loads(LAYOUT_PATH.read_text(encoding="utf-8"))
+# 用于模型和预览图的显示名称与颜色。
+ART = {
+    "grip": ("握把", (0.31, 0.26, 0.19)),
+    "frame": ("套筒座", (0.39, 0.39, 0.41)),
+    "trigger": ("扳机组", (0.74, 0.47, 0.22)),
+    "barrel": ("枪管", (0.56, 0.56, 0.59)),
+    "recoil_spring": ("复进簧", (0.74, 0.60, 0.26)),
+    "slide": ("套筒", (0.30, 0.33, 0.36)),
+    "firing_pin": ("击针", (0.78, 0.78, 0.81)),
+    "extractor": ("抽壳钩", (0.62, 0.44, 0.26)),
+    "magazine": ("弹匣", (0.24, 0.31, 0.24)),
+}
+if LAYOUT.keys() != ART.keys():
+    raise ValueError(f"{LAYOUT_PATH} 中的部件 ID 与美术清单不一致")
+
 SLOTS = [
-    ("grip", "握把", (34, 76, 28), (-48, -47, 0), (0.31, 0.26, 0.19)),
-    ("frame", "套筒座", (140, 32, 26), (0, 0, 0), (0.39, 0.39, 0.41)),
-    ("trigger", "扳机组", (26, 26, 14), (-8, -30, 0), (0.17, 0.21, 0.30)),
-    ("barrel", "枪管", (105, 18, 18), (50, 20, 0), (0.56, 0.56, 0.59)),
-    ("recoil_spring", "复进簧", (78, 12, 12), (30, 2, 0), (0.74, 0.60, 0.26)),
-    ("slide", "套筒", (195, 30, 28), (30, 40, 0), (0.30, 0.33, 0.36)),
-    ("firing_pin", "击针", (48, 8, 8), (-40, 40, 0), (0.78, 0.78, 0.81)),
-    ("extractor", "抽壳钩", (20, 10, 6), (110, 40, 12), (0.62, 0.44, 0.26)),
-    ("magazine", "弹匣", (26, 70, 20), (-48, -50, 0), (0.24, 0.31, 0.24)),
+    (sid, ART[sid][0], tuple(slot["size_mm"]), tuple(slot["offset_mm"]), ART[sid][1])
+    for sid, slot in LAYOUT.items()
 ]
 
 TRI_MIN = 300

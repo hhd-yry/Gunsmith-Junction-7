@@ -1,0 +1,75 @@
+{
+  "base": {
+    "action": "blowback",
+    "barrel_length_mm": 0,
+    "barrel_quality": 0,
+    "trigger_weight_g": 3000,
+    "mount_rigidity": 0.9,
+    "total_mass_g": 0,
+    "velocity_base_fps": 950,
+    "velocity_gain_per_mm": 1.6,
+    "velocity_saturation_mm": 300,
+    "ammo_base_moa": 3
+  },
+  "parts": [
+    {
+      "id": "grip",
+      "label": "握把",
+      "mass_g": 55,
+      "values": {}
+    },
+    {
+      "id": "frame",
+      "label": "套筒座",
+      "mass_g": 180,
+      "values": {}
+    },
+    {
+      "id": "trigger",
+      "label": "扳机组",
+      "mass_g": 45,
+      "values": {
+        "trigger_weight_g": 2500
+      }
+    },
+    {
+      "id": "barrel",
+      "label": "枪管",
+      "mass_g": 130,
+      "values": {
+        "barrel_length_mm": 114,
+        "barrel_quality": 0.88
+      }
+    },
+    {
+      "id": "recoil_spring",
+      "label": "复进簧",
+      "mass_g": 25,
+      "values": {}
+    },
+    {
+      "id": "slide",
+      "label": "套筒",
+      "mass_g": 280,
+      "values": {}
+    },
+    {
+      "id": "firing_pin",
+      "label": "击针",
+      "mass_g": 12,
+      "values": {}
+    },
+    {
+      "id": "extractor",
+      "label": "抽壳钩",
+      "mass_g": 10,
+      "values": {}
+    },
+    {
+      "id": "magazine",
+      "label": "弹匣",
+      "mass_g": 80,
+      "values": {}
+    }
+  ]
+}

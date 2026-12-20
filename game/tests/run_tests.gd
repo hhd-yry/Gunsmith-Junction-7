@@ -6,6 +6,8 @@ extends SceneTree
 ##
 ## 退出码 0 = 全部通过，1 = 有失败。可直接接进 CI。
 
+const Solver := preload("res://sim/ballistics.gd")
+
 var _count := 0
 var _failed := 0
 var _balance: Dictionary
@@ -14,7 +16,7 @@ var _balance: Dictionary
 func _initialize() -> void:
 	print("=== Gunsmith Junction-7 :: 求解器测试 ===")
 
-	_balance = Ballistics.load_balance()
+	_balance = Solver.load_balance()
 	if _balance.is_empty():
 		print("FATAL: balance.json 读取失败")
 		quit(1)
@@ -246,7 +248,7 @@ func _base_gun(overrides := {}) -> Dictionary:
 
 
 func _solve(gun: Dictionary) -> Dictionary:
-	return Ballistics.solve(gun, _balance)
+	return Solver.solve(gun, _balance)
 
 
 func _velocity(barrel_mm: float) -> float:

@@ -4,6 +4,7 @@
 用法（任意目录）：
     python build.py                # 全部已实现的部件
     python build.py grip magazine  # 指定部件
+    python build.py --sync         # 全部通过后同步至游戏资源目录
 
 输出：
     delivery/<id>.glb
@@ -14,7 +15,9 @@
 """
 from __future__ import annotations
 
+import argparse
 import math
+import shutil
 import sys
 from pathlib import Path
 
@@ -103,30 +106,75 @@ def build_slide() -> Mesh:
     return m
 
 
-FRAME_SLOTS = ((24.0, 29.0), (38.0, 43.0), (52.0, 57.0))   # 前部导轨的横槽：每条 5 mm 宽、2 mm 深
+FRAME_SLOTS = ((24.0, 29.0), (38.0, 43.0), (52.0, 57.0))
 
 
-def frame_section(x: float) -> list[tuple[float, float, float]]:
-    """套筒座在 x 处的横截面，10 个点：右下角起，沿右侧向上，再沿左侧向下。"""
-    zb = 13.0 if x <= -30.0 else 10.0     # 后段是握把接口（满宽），前段下部收窄成导轨
-    yb = -14.0 if any(a <= x <= b for a, b in FRAME_SLOTS) else -16.0
-    top = 16.0 if x <= -46.0 else 13.0    # 后部击针座凸起
-    inset = 1.0 if abs(x) >= 70.0 else 0.0
-    right = [(zb, yb + inset), (zb, -11.0), (13.0, -9.0), (13.0, 11.0), (10.0, top - inset)]
-    right = [(z - inset, y) for z, y in right]
-    pts = right + [(-z, y) for z, y in reversed(right)]
-    return [(x, y, z) for z, y in pts]
+def frame_section(x: float):
+    """底部预留连续的中央边，供装饰环两端使用。"""
+    groove = any(a <= x <= b for a, b in FRAME_SLOTS)
+    base = -7 if groove else -9
+    end = abs(x) >= 70
+    side = 13 if x <= -34 else 10
+    points = [
+        (8, base + int(end)), (side, base + int(end)), (side, -4),
+        (13, -1), (13, 20), (11, 23), (11, 25 - int(end)),
+    ]
+    if end:
+        points = [(z - 1, y) for z, y in points]
+    return [(x, y, z) for z, y in points + [(-z, y) for z, y in reversed(points)]]
 
 
 def build_frame() -> Mesh:
-    """套筒座：长条块，后下方握把接口，前部导轨，后部击针座。包围盒 140 × 32 × 26 mm。"""
-    xs = [-70.0, -69.0, -46.0, -44.0, -30.0, -26.0]
+    """一体低模轮廓。下方的 U 形饰环与主体共享边界，侧视能看透。"""
+    xs = [-70, -68, -47, -34, -31, -24, 11, 18, 21]
     for a, b in FRAME_SLOTS:
         xs += [a - 0.5, a, b, b + 0.5]
-    xs += [69.0, 70.0]
+    xs += [68, 70]
     m = Mesh()
-    ring_sequence(m, [frame_section(x) for x in xs])
+    sections = [frame_section(x) for x in xs]
+    bottom = len(sections[0]) - 1
+    ring_sequence(m, sections, skip={(xs.index(x), bottom) for x in (-31, 11)})
+
+    # 侧视轮廓的外边和内边。首尾两个截面与主体开口的四个角完全重合。
+    path = [
+        (-31, -9, -24, -9, 8),
+        (-32, -16, -24, -16, 8),
+        (-33, -30, -25, -30, 7),
+        (-34, -40, -25, -38, 7),
+        (-33, -45, -23, -41, 7),
+        (-28, -48, -20, -43, 7),
+        (-19, -48, -16, -43, 7),
+        (3, -48, 1, -43, 7),
+        (10, -46, 6, -41, 7),
+        (15, -40, 9, -37, 7),
+        (18, -28, 11, -27, 7),
+        (18, -16, 11, -16, 8),
+        (18, -9, 11, -9, 8),
+    ]
+    rings = [[(xo, yo, z), (xi, yi, z), (xi, yi, -z), (xo, yo, -z)]
+             for xo, yo, xi, yi, z in path]
+    ring_sequence(m, rings, cap_start=False, cap_end=False)
     return m
+
+
+def build_trigger() -> Mesh:
+    """月牙状的铜色游戏棋子，宽肩、折线收边和三道装饰纹。"""
+    profile = [
+        (-9, -18, -2, 5), (-10, -19, -1, 6), (-13, -19, -1, 6),
+        (-15, -18, -3, 6), (-16, -17, -5, 5), (-18, -16, -7, 5),
+        (-20, -16, -8, 5), (-21, -16.3, -8.7, 4.5), (-22, -16.5, -9, 5),
+        (-24, -17, -10, 5), (-25, -17, -10.3, 4.5), (-26, -17, -10, 5),
+        (-28, -17, -10, 5), (-29, -16.8, -10, 4.5), (-30, -16.5, -9, 5),
+        (-33, -15, -8, 5), (-36, -13, -6, 5), (-39, -10, -4, 4),
+        (-41, -7, -4, 3),
+    ]
+    rings = []
+    for y, left, right, width in profile:
+        edge = [(left, width - 1), (left + 1, width), (right - 1, width), (right, width - 1)]
+        rings.append([(x, y, z) for x, z in edge + [(x, -z) for x, z in reversed(edge)]])
+    mesh = Mesh()
+    ring_sequence(mesh, rings)
+    return mesh
 
 
 GRIP_TOP, GRIP_BOTTOM = -9.0, -85.0              # 包围盒 Y 范围（34 × 76 × 28，中心 (-48, -47, 0)）
@@ -357,6 +405,7 @@ def build_extractor() -> Mesh:
 
 
 PARTS = {"barrel": build_barrel, "slide": build_slide, "frame": build_frame, "grip": build_grip,
+         "trigger": build_trigger,
          "magazine": build_magazine, "recoil_spring": build_recoil_spring,
          "firing_pin": build_firing_pin, "extractor": build_extractor}
 
@@ -376,13 +425,14 @@ PROBES = {
         ("底面", (0, -100, 0), (0, 1, 0), 1, 25.0),
     ],
     "frame": [
-        ("击针座顶", (-58, 100, 0), (0, -1, 0), 1, 16.0),
-        ("中段顶面", (0, 100, 0), (0, -1, 0), 1, 13.0),
-        ("导轨槽底（深 2 mm）", (26.5, -100, 0), (0, 1, 0), 1, -14.0),
-        ("导轨底面", (33, -100, 0), (0, 1, 0), 1, -16.0),
-        ("侧面", (0, 0, 100), (0, 0, -1), 2, 13.0),
-        ("导轨侧面", (33, -13, 100), (0, 0, -1), 2, 10.0),
-        ("握把接口侧面", (-50, -13, 100), (0, 0, -1), 2, 13.0),
+        ("主体上缘", (-58, 100, 0), (0, -1, 0), 1, 25.0),
+        ("主体下缘", (0, -25, 0), (0, 1, 0), 1, -9.0),
+        ("饰环内缘", (0, -25, 0), (0, -1, 0), 1, -43.0),
+        ("饰环外缘", (0, -100, 0), (0, 1, 0), 1, -48.0),
+    ],
+    "trigger": [
+        ("月牙上缘", (-10, 100, 0), (0, -1, 0), 1, -9.0),
+        ("月牙下缘", (-6, -100, 0), (0, 1, 0), 1, -41.0),
     ],
     "grip": [
         ("弹匣井顶（井深 64 mm）", (-48, -200, 0), (0, 1, 0), 1, GRIP_WELL_TOP),
@@ -431,6 +481,7 @@ PROBES = {
 THIRD = {
     "barrel": ("front", "枪口端视（从 +X 看）"),
     "slide": ("top", "俯视（从 +Y 看）"),
+    "trigger": ("front", "正视（从 +X 看）"),
     "frame": ("front", "前端视（从 +X 看）"),
     "grip": ("bottom", "仰视（从 −Y 看，底板槽开口）"),
     "magazine": ("front", "前端视（从 +X 看）"),
@@ -562,7 +613,10 @@ def context(solids: dict) -> Path:
             corners += [P.min(axis=0) + c, P.max(axis=0) + c]
         else:
             corners += [c + h * np.array([sx, sy, sz]) for sx in (-1, 1) for sy in (-1, 1) for sz in (-1, 1)]
-    cam = render.Camera(32, 20, W, H).fit(np.array(corners), pad=0.08)
+    vertices = [it["P"] for it in items] + [np.array(corners)]
+    # 为左下图例和标题留白，按所有顶点投影取景，避免斜视时切掉模型。
+    cam = render.Camera(22, 12, W, H).fit(np.concatenate(vertices), pad=0.12)
+    cam.mid[0] -= W * 0.10 / cam.scale
     img, zbuf = render.render(items, cam, ss=3, bg=BG)
     for sid, _label, size, off, col in SLOTS:
         c, h = np.array(off) * MM, np.array(size) * MM / 2
@@ -574,8 +628,7 @@ def context(solids: dict) -> Path:
     im = render.to_image(img, 3)
     draw = ImageDraw.Draw(im, "RGBA")
     f = render.font(24)
-    names = "、".join(label for sid, label, *_ in SLOTS if sid in solids)
-    draw.text((24, 18), f"装入 9 个槽位：{names}为实体，其余为占位包围盒", fill=INK, font=render.font(26))
+    draw.text((24, 18), f"旧七号道岔   /   装配预览    {len(solids)} / {len(SLOTS)}", fill=INK, font=render.font(26))
     x0, y0, row = 24, H - 24 - 9 * 34 - 16, 34
     draw.rectangle([x0 - 10, y0 - 10, x0 + 330, H - 16], fill=(255, 255, 255, 215), outline=RULE + (255,))
     for i, (sid, label, _size, _off, col) in enumerate(SLOTS):
@@ -594,12 +647,17 @@ def context(solids: dict) -> Path:
 
 def main() -> int:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # Windows 控制台默认是 GBK
-    names = sys.argv[1:] or list(PARTS)
+    parser = argparse.ArgumentParser(description="生成并自检低模游戏美术")
+    parser.add_argument("--sync", action="store_true", help="自检通过后同步模型至游戏目录")
+    parser.add_argument("parts", nargs="*", help="指定部件，默认生成全部")
+    args = parser.parse_args()
+    names = args.parts or list(PARTS)
     unknown = [n for n in names if n not in PARTS]
     if unknown:
         print(f"未知部件：{', '.join(unknown)}。已实现：{', '.join(PARTS)}")
         return 2
 
+    DELIVERY.mkdir(parents=True, exist_ok=True)
     PREVIEW.mkdir(parents=True, exist_ok=True)
     solids, failed = {}, 0
     for part in names:
@@ -614,6 +672,15 @@ def main() -> int:
             solids[part] = mesh.arrays()
     print("装配图：" + str(context(solids).relative_to(ROOT)))
     print(f"\n自检结果：{'全部通过' if not failed else f'{failed} 项未通过'}")
+    if args.sync and not failed:
+        dest = ROOT / "game/art/models"
+        dest.mkdir(parents=True, exist_ok=True)
+        for name in names:
+            source = DELIVERY / f"{name}.glb"
+            target = dest / source.name
+            if not target.is_file() or source.read_bytes() != target.read_bytes():
+                shutil.copyfile(source, target)
+        print(f"已同步 {len(names)} 件至 {dest}")
     return 1 if failed else 0
 
 

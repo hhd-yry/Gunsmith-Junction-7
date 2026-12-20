@@ -1,0 +1,11 @@
+{
+  "grip":          {"size_mm": [34, 76, 28],  "offset_mm": [-48, -47, 0]},
+  "frame":         {"size_mm": [140, 73, 26], "offset_mm": [0, -11.5, 0]},
+  "trigger":       {"size_mm": [18, 32, 12],  "offset_mm": [-10, -25, 0]},
+  "barrel":        {"size_mm": [105, 18, 18], "offset_mm": [50, 20, 0]},
+  "recoil_spring": {"size_mm": [78, 12, 12],  "offset_mm": [30, 2, 0]},
+  "slide":         {"size_mm": [195, 30, 28], "offset_mm": [30, 40, 0]},
+  "firing_pin":    {"size_mm": [48, 8, 8],    "offset_mm": [-40, 40, 0]},
+  "extractor":     {"size_mm": [20, 10, 6],   "offset_mm": [110, 40, 12.5]},
+  "magazine":      {"size_mm": [26, 70, 20],  "offset_mm": [-48, -50, 0]}
+}
