@@ -123,7 +123,7 @@ func _restore_job() -> void:
 		_mode = Mode.FRAME
 		_gun_root.global_transform = _inspection_transform()
 	if shift.book.needs_service:
-		_message.text = "返修原件 %s   ·   右键拆下检查，再装回原件或更换批次。" % _lot.id
+		_message.text = "返修原件 %s   ·   按 R 试射诊断，修理或更换后复测。" % _lot.id
 	if _lot.is_empty():
 		_message.text = "客户提供八件。按 B 采购弹匣，或按 I 从库存选用。"
 
@@ -422,8 +422,11 @@ func _evaluate() -> Array:
 func _deliver() -> void:
 	if _busy or _delivered or _mode == Mode.HELD or _mode == Mode.PART:
 		return
+	if shift != null and shift.book.trial.required:
+		_message.text = "本单需完成复测。装齐九件后按 R 进入试射道。"
+		return
 	if shift != null and shift.book.needs_service:
-		_message.text = "旧件尚未拆检。在整枪检视中按右键，拆下后重新装入。"
+		_message.text = "旧单请先右键拆下返修原件，再重装。"
 		return
 	var gate := Callable(shift, "approve") if shift != null else Callable()
 	var report := _assembly.submit(_order, _balance, gate)
@@ -471,6 +474,7 @@ func _refresh(report: Dictionary = {}) -> void:
 					detail = "%s   %s\n%s\n\n批次质量   %s" % [data.label, batch.id, batch.name, grade]
 	_hud.lot_quality = shift.book.delivery_quality() if shift != null else ""
 	_hud.needs_service = shift != null and shift.book.needs_service
+	_hud.trial = shift.book.trial.model() if shift != null and shift.book.studio != null else {}
 	_hud.render(_order, _current_index, _slots.size(), next_label, report.state, report.evaluation, _delivered, detail)
 
 

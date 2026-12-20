@@ -2,6 +2,8 @@ extends RefCounted
 ## 工坊交易簿。报价、库存按批号互斥，账单按现金实际发生的委托归集。
 
 const Catalog := preload("res://sim/part_catalog.gd")
+const Proof := preload("res://sim/proof_run.gd")
+var trial := Proof.new()
 const Studio := preload("res://sim/studio.gd")
 const Finishes := preload("res://sim/finish_rules.gd")
 const RULES := "res://data/trade.json"
@@ -44,6 +46,7 @@ func _init(quote: Dictionary = {}) -> void:
 
 func _open_order(quote: Dictionary = {}, returned_id := "") -> void:
 	studio = null
+	trial = Proof.new()
 	_optional = {"grip": "", "slide": ""}
 	_book.issued = {}
 	# 开单时锁价。旧库存保持当初的买价、回收价和检测报价。
@@ -75,6 +78,8 @@ func _open_order(quote: Dictionary = {}, returned_id := "") -> void:
 func open_studio(quote: Dictionary, faction: String, rep: Dictionary, reward: int, returning: Dictionary) -> void:
 	studio = Studio.new(round_no, returning.get("design", Finishes.BLANK), faction, rep, reward)
 	_book.totals.finish = 0
+	_book.totals.repairs = 0
+	_book.totals.range_bonus = 0
 	for row in studio.rules.extra_offers(quote, round_no, rep):
 		row.merge({"base": row.price, "deal": {}, "premium": studio.rules.premium(row.part, row.source)}, true)
 		_book.offers[row.id] = row
@@ -95,6 +100,7 @@ func fitted() -> Dictionary:
 
 
 func _choose(part: String, id: String) -> void:
+	trial.invalidate()
 	if part == "magazine":
 		_book.selected_id = id
 	else:
@@ -179,6 +185,8 @@ func test_lot(id: String) -> Dictionary:
 	if settled or not (_book.offers.has(id) or _book.stock.has(id)):
 		return _deny("当前没有这个批次")
 	var row: Dictionary = _book.offers.get(id, _book.stock.get(id))
+	if row.source == "returned":
+		return _deny("客户返修件请按 R 试射诊断")
 	if row.quality != "unknown":
 		return _deny("已有检测结果，无需重复付费")
 	if balance < row.fee:
@@ -276,6 +284,64 @@ func delivery_quality() -> String:
 	return result
 
 
+func receive_return(id: String) -> Dictionary:
+	if settled or studio == null or not needs_service or trial.service or not _book.stock.has(id) or _book.stock[id].source != "returned":
+		return _deny("没有待登记的返修委托")
+	trial.service = true
+	_book.stock[id]._good = false
+	_book.stock[id].quality = "unknown"
+	return _record(["warranty", id], "已登记返修品，请试射核对故障")
+
+
+func fire(x: int, y: int) -> Dictionary:
+	if settled or studio == null or not _book.stock.has(selected_id):
+		return _deny("当前没有可以试射的成品")
+	var bad := _bad_batch()
+	var fault: String = "" if bad.is_empty() else _book.stock[bad].part
+	if not trial.fire(x, y, fault):
+		return _deny("请瞄准纸靶，或先处理本组记录")
+	var text := "已记录第 %d 发" % trial.shots.size()
+	if trial.phase == "passed":
+		for id in fitted().values():
+			if not id.is_empty():
+				_book.stock[id].quality = "pass"
+		text = "复核合格，交付时另付 %d 信用点" % trial.bonus
+	elif trial.phase == "diagnose":
+		text = "发现异常。对照纸靶和记录，选择有问题的零件。"
+	return _record(["fire", x, y], text)
+
+
+func diagnose(part: String) -> Dictionary:
+	if settled or not Proof.PARTS.has(part):
+		return _deny("请选择待排查的部位")
+	var id: String = fitted()[part]
+	if not trial.identify(part, id, _book.stock.get(id, {}).get("source") == "returned"):
+		return _deny("与本组迹象不符，未扣费。请对照下方诊断卡。")
+	_book.stock[id].quality = "fail"
+	return _record(["diagnose", part], "%s %s 已定位，可修理或换件。" % [Proof.LABELS[part], id])
+
+
+func repair(id: String) -> Dictionary:
+	if settled or trial.phase != "repair" or trial.batch != id or _bad_batch() != id or not _book.stock.has(id):
+		return _deny("请先完成本批次的故障诊断")
+	if balance < trial.fee:
+		return _deny("余额不足，可换用库存、改回客供件或赊领弹匣。")
+	var part: String = trial.diagnosed
+	_post("repairs", ("保修 " if trial.fee == 0 else "维修 ") + id, -trial.fee)
+	_book.stock[id]._good = true
+	_book.stock[id].quality = "pass"
+	trial.invalidate()
+	return _record(["repair", id], "%s %s 已修复。请回工位重装，再按 R 复测。" % [Proof.LABELS[part], id])
+
+
+func reopen() -> bool:
+	if settled or trial.shots.is_empty():
+		return false
+	trial.invalidate()
+	_book.events.append(["reopen"])
+	return true
+
+
 func service_return() -> bool:
 	if settled or not needs_service:
 		return false
@@ -291,7 +357,9 @@ func settle(order_no: int, reward: int) -> Dictionary:
 		return _deny("请先选用一件库存")
 	if needs_service:
 		return _deny("返修件尚未拆检，请先拆下末件")
-	if studio != null and reward != studio.reward():
+	if trial.required:
+		return _deny("请完成试射和故障复检，再交付本单")
+	if studio != null and reward != studio.reward() + trial.bonus:
 		return _deny("报价已更新，请重新确认委托")
 	var bad := _bad_batch()
 	if not bad.is_empty():
@@ -308,7 +376,9 @@ func settle(order_no: int, reward: int) -> Dictionary:
 		_post("purchases", "结清赊领 " + row.id, -row.price)
 	if fee > 0:
 		_post("finish", "定制工费", -fee)
-	_post("income", "委托报酬", reward)
+	_post("income", "委托报酬", reward - trial.bonus)
+	if trial.bonus:
+		_post("range_bonus", "试射验收", trial.bonus)
 	_book.issued = fitted()
 	_book.consumed_id = selected_id
 	for id in _book.issued.values():
@@ -322,12 +392,12 @@ func settle(order_no: int, reward: int) -> Dictionary:
 	return _record(["settle", order_no, reward], "已收款 %d 信用点" % reward)
 
 
-func next_order(quote: Dictionary = {}, returned_id := "") -> Dictionary:
+func next_order(quote: Dictionary = {}, returned_id := "", recall := false) -> Dictionary:
 	if not settled:
 		return _deny("请先完成当前委托")
 	_book.round_no += 1
 	_open_order(quote, returned_id)
-	return _record(["next"], "已接第 %d 单" % round_no)
+	return _record(["recall" if recall else "next"], "已接第 %d 单" % round_no)
 
 
 func summary() -> Dictionary:
@@ -397,6 +467,14 @@ func replay_entry(event: Array) -> bool:
 	if event.is_empty() or not event[0] is String:
 		return false
 	match event[0]:
+		"reopen": return event.size() == 1 and reopen()
+		"fire":
+			if event.size() != 3:
+				return false
+			for n in event.slice(1):
+				if not (n is float or n is int) or not is_finite(n) or absf(n) > 100.0 or int(n) != n:
+					return false
+			return fire(int(event[1]), int(event[2])).ok
 		"next": return event.size() == 1 and next_order().ok
 		"credit": return event.size() == 1 and take_credit().ok
 		"finish": return event.size() == 2 and customize(event[1]).ok
@@ -409,6 +487,9 @@ func replay_entry(event: Array) -> bool:
 		return false
 	var id: String = event[1]
 	match event[0]:
+		"warranty": return receive_return(id).ok
+		"diagnose": return diagnose(id).ok
+		"repair": return repair(id).ok
 		"service": return id == _book.returned_id and service_return()
 		"buy": return buy(id).ok
 		"test": return test_lot(id).ok

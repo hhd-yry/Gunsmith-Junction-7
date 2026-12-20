@@ -22,6 +22,7 @@ var message: Label
 var trading := false
 var lot_quality := ""
 var needs_service := false
+var trial: Dictionary = {}
 var _mode_title: Label
 var _hint: Label
 var _faction: Label
@@ -88,7 +89,7 @@ func _build_order() -> void:
 	_metrics = Control.new()
 	_place(_metrics, panel, Rect2(16, 261, 214, 177))
 	_box(_metrics, Rect2(0, 0, 214, 1), RULE)
-	# 四行，首行为表头，后三行按合同顺序展示。未测量时不填实测列。
+	# 四行，首行为表头，后三行按合同顺序展示。装配未完成时不填估算列。
 	for i in 4:
 		var y := 10 + 32 * i
 		var color := MUTED if i == 0 else PAPER
@@ -152,10 +153,22 @@ func render(
 			"尚未装全   ·   已装 %.0f g" % float(state.get("mass", 0)))
 	elif delivered:
 		readout.text = _headline("已交付", GOOD) + "订单验收通过"
+	elif trial.get("required", false):
+		match trial.phase:
+			"diagnose": readout.text = _headline("试射异常", BAD) + "按 R 查看靶纸，定位故障"
+			"repair": readout.text = _headline("故障已定位", BAD) + "R  维修    I  更换库存"
+			"firing": readout.text = _headline("试射中", GOLD) + "按 R 继续试射"
+			_:
+				if trial.get("attempt", 1) == 1 and trial.get("service", false):
+					readout.text = _headline("返修待诊断", GOLD) + "按 R 试射三发，排查故障"
+				else:
+					readout.text = _headline("等待复检", GOLD) + "按 R 试射三发后验收"
 	elif needs_service:
 		readout.text = _headline("返修  ·  拆检旧件", GOLD) + "右键拆下，重新装入或换货"
+	elif trial.get("phase") == "passed":
+		readout.text = _headline("试射通过   +%d" % trial.bonus, GOOD) + "R  查看靶纸    T  交付"
 	elif trading and lot_quality == "fail":
-		readout.text = _headline("库存件不合格", BAD) + "按 I 更换对应库存件"
+		readout.text = _headline("库存件不合格", BAD) + "R  试射诊断    I  更换"
 	elif status == "rejected":
 		var failed := PackedStringArray()
 		for check in evaluation.checks:
@@ -163,9 +176,10 @@ func render(
 				failed.append(check.label)
 		readout.text = _headline("验收未通过", BAD) + "未达标   " + "、".join(failed)
 	elif trading and lot_quality == "unknown":
-		readout.text = _headline("批次待验", GOLD) + "I  先检测    T  直接交付"
+		readout.text = _headline("批次待验", GOLD) + "R  试射    I  检测    T  交付"
 	else:
-		readout.text = _headline("装配完成", GOOD) + "按 T 交付订单"
+		var tip := "按 T 交付订单" if trial.is_empty() else "R  试射赚加付    T  交付"
+		readout.text = _headline("装配完成", GOOD) + tip
 	_render_metrics(order, state, evaluation, complete)
 
 
@@ -174,7 +188,7 @@ func _render_metrics(order: Dictionary, state: Dictionary, evaluation: Dictionar
 	if not complete and checks.is_empty():
 		checks = _requirements(order.get("spec", {}))
 	_columns[0].text = "项目"
-	_columns[1].text = "实测" if complete else ""
+	_columns[1].text = "估算" if complete else ""
 	_columns[2].text = "验收要求"
 	for i in 3:
 		var index := (i + 1) * 3

@@ -12,6 +12,8 @@ var _stock: Button
 var _submit: Button
 var _ledger: Button
 var _finish: Button
+var _range: Button
+var _must_test := false
 
 
 func _ready() -> void:
@@ -21,28 +23,35 @@ func _ready() -> void:
 	bar.position = Vector2(0, 489)
 	bar.size = Vector2(960, 51)
 	add_child(bar)
-	_cash = _label(17, 140, GOLD)
-	_lot = _label(145, 217, TEXT)
-	_finish = _button("finish", 366, 94)
+	_cash = _label(15, 112, GOLD)
+	_lot = _label(133, 199, TEXT)
+	_shop = _button("shop", 336, 82)
+	_stock = _button("stock", 425, 103)
+	_finish = _button("finish", 535, 82)
 	_finish.text = "定制  C"
-	_shop = _button("shop", 468, 96)
-	_stock = _button("stock", 572, 123)
-	_ledger = _button("ledger", 703, 100)
-	_submit = _button("submit", 811, 134)
+	_range = _button("range", 624, 94)
+	_range.add_theme_color_override("font_color", Color("#91dfbc"))
+	_ledger = _button("ledger", 725, 82)
+	_submit = _button("submit", 814, 131)
 
 
 func render(model: Dictionary, lot: Dictionary, completed: bool, save_problem: bool) -> void:
 	_cash.text = "余额  %d" % model.balance
 	_finish.disabled = not model.has("studio")
+	var trial: Dictionary = model.get("range", {})
+	var passed: bool = trial.get("phase") == "passed"
+	_must_test = not model.settled and trial.get("required", false)
+	_range.disabled = trial.is_empty() or (model.settled and not passed)
+	_range.text = "靶纸  R" if passed else "试射  R"
 	_lot.add_theme_color_override("font_color", TEXT)
 	if lot.is_empty():
 		_lot.text = "弹匣待采购   /   客供 8 件"
 	else:
 		var grade: String = {"unknown": "未检测", "pass": "合格", "fail": "不合格"}[lot.quality]
-		_lot.text = "%s   %s   ·   %s" % [lot.id, lot.name, grade]
+		_lot.text = "%s  %s  ·  %s" % [lot.id, lot.name, grade]
 		_lot.add_theme_color_override("font_color", Color("#ff9c80") if lot.quality == "fail" else TEXT)
 	if save_problem:
-		_lot.text = "本轮尚未存档，请检查保存位置"
+		_lot.text = "未存档，请检查保存位置"
 		_lot.add_theme_color_override("font_color", Color("#ff9c80"))
 	_shop.text = "采购  B"
 	_stock.text = "库存 %d   I" % model.stock.size()
@@ -53,7 +62,15 @@ func render(model: Dictionary, lot: Dictionary, completed: bool, save_problem: b
 	_submit.text = "下一单  N" if model.settled else "交付  T"
 	if model.settled and not model.get("campaign", {}).get("story", {}).is_empty():
 		_submit.text = "回应来信  N"
-	if model.get("needs_service", false):
+	if _must_test:
+		# 新返修单整件到店，场景可能会在拆检前禁用直接交付，但仍允许试射。
+		_submit.disabled = not completed and model.progress != 9
+		match trial.phase:
+			"firing": _submit.text = "继续试射"
+			"diagnose": _submit.text = "故障诊断"
+			"repair": _submit.text = "查看维修"
+			_: _submit.text = "去试射" if trial.get("attempt", 1) == 1 else "去复检"
+	elif model.get("needs_service", false):
 		_submit.text = "待拆检"
 
 
@@ -91,6 +108,6 @@ func _button(key: String, x: int, width: int) -> Button:
 		button.add_theme_stylebox_override(state, style)
 		var property := "font_color" if state == "normal" else "font_" + str(state) + "_color"
 		button.add_theme_color_override(property, Color("#93aaa4") if state == "disabled" else (Color("#192824") if active else TEXT))
-	button.pressed.connect(func() -> void: navigate.emit(key))
+	button.pressed.connect(func() -> void: navigate.emit("range" if key == "submit" and _must_test else key))
 	add_child(button)
 	return button

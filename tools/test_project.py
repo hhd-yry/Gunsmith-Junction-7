@@ -20,6 +20,7 @@ SUITES = [
     ("campaign_tests", r"剧情与声望测试 (\d+) 项，失败 0 项"),
     ("deal_tests", r"议价规则测试 (\d+) 项，失败 0 项"),
     ("finish_tests", r"涂装预览测试 (\d+) 项，失败 0 项"),
+    ("proof_tests", r"试射与返修测试 (\d+) 项，失败 0 项"),
     ("studio_tests", r"定制与交易联调测试 (\d+) 项，失败 0 项"),
     ("workshop_tests", r"经营流程测试 (\d+) 项，失败 0 项"),
 ]

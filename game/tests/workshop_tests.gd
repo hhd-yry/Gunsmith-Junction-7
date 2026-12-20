@@ -1,6 +1,6 @@
 extends SceneTree
 ## 经营场景端到端测试。点击真实控件和三维碰撞体，仅用独立的临时档。
-## 带图形运行时可加 -- --shots 生成实际游玩截图到 user://studio-shots。
+## 带图形运行时可加 -- --shots 生成实际游玩截图到 user://proof-shots。
 
 const Scene := preload("res://scenes/workshop.tscn")
 const Session := preload("res://sim/workshop_session.gd")
@@ -30,9 +30,9 @@ func _check(condition: bool, label: String) -> void:
 func _shot(title: String) -> void:
 	if not capture:
 		return
-	var folder := ProjectSettings.globalize_path("user://studio-shots")
+	var folder := ProjectSettings.globalize_path("user://proof-shots")
 	DirAccess.make_dir_recursive_absolute(folder)
-	await _frames(6)
+	await _frames(1 if title == "27-flash" else 6)
 	RenderingServer.force_draw()
 	var saved := root.get_texture().get_image().save_png(folder.path_join(title + ".png"))
 	print("截图 ", title, " ", error_string(saved), " ", folder)
@@ -73,6 +73,8 @@ func _mouse(point: Vector2, down: bool) -> void:
 
 func _click(id: String) -> void:
 	var target: Node = game.terminal if game.terminal.visible else game.dock
+	if game.proof.visible:
+		target = game.proof
 	var button := target.find_child(id, true, false) as Button
 	if not is_instance_valid(button) or button.disabled or not button.is_visible_in_tree():
 		_check(false, "找不到可用按钮 " + id)
@@ -119,6 +121,11 @@ func _watchdog() -> void:
 
 func _run() -> void:
 	create_timer(120.0).timeout.connect(_watchdog)
+	if "--range-only" in OS.get_cmdline_user_args():
+		await _start()
+		await _proof_route()
+		await _shutdown()
+		return
 	if "--studio-only" in OS.get_cmdline_user_args():
 		await _start()
 		await _studio_route()
@@ -269,8 +276,9 @@ func _run() -> void:
 	await _click("select_B-003")
 	await _click("bench")
 	await _install(8)
+	await _retest()
 	await _key(KEY_T)
-	_check(game.shift.book.balance == 2360 and game.shift.book.summary().net == 780 and game.shift.book.stock().is_empty(), "复用库存无需重复采购，旧件归还")
+	_check(game.shift.book.balance == 2420 and game.shift.book.summary().net == 840 and game.shift.book.stock().is_empty(), "复用库存无需重复采购，旧件归还")
 	await _click("next")
 	await _click("buy_A-005")
 	await _click("bench")
@@ -284,17 +292,17 @@ func _run() -> void:
 	await _click("bench")
 	await _install(8)
 	await _key(KEY_T)
-	_check(game.shift.book.balance == 3080 and game.shift.campaign.answers == ["file", "seal", "bell"], "六单剧情结算")
+	_check(game.shift.book.balance == 3140 and game.shift.campaign.answers == ["file", "seal", "bell"], "六单剧情结算")
 	await _start()
 	await _click("radio")
 	_check(game.shift.campaign.model().channels[2].items.front().title == "第十三个人", "结局保留")
 	await _shot("09-ending")
 	await _click("ledger")
 	await _click("ask_restart")
-	_check(game.terminal.confirming and game.shift.book.balance == 3080, "开新局需要确认")
+	_check(game.terminal.confirming and game.shift.book.balance == 3140, "开新局需要确认")
 	await _key(KEY_N)
 	await _key(KEY_ESCAPE)
-	_check(not game.terminal.confirming and game.shift.book.round_no == 6 and game.shift.book.balance == 3080, "取消重开保留旧单")
+	_check(not game.terminal.confirming and game.shift.book.round_no == 6 and game.shift.book.balance == 3140, "取消重开保留旧单")
 	await _click("ask_restart")
 	await _click("restart")
 	await _start()
@@ -339,8 +347,7 @@ func _run() -> void:
 	await _click("next")
 	_check(game.shift.campaign.model().channels[2].items[0].title == "小刀把凭条缝进了袖口", "按首次交付经历播报不同新闻")
 	await _click("bench")
-	await _remove_last()
-	await _install(8)
+	await _warranty()
 	await _click("submit")
 	_check(game.shift.book.settled and game.shift.consumed_id == "A-001" and game.shift.book.summary().purchases == 0, "回流件免费拆检后原样归还")
 	await _click("next")
@@ -367,6 +374,9 @@ func _run() -> void:
 	await _click("ask_restart")
 	await _click("restart")
 	await _studio_route()
+	await _click("ask_restart")
+	await _click("restart")
+	await _proof_route()
 	await _shutdown()
 
 
@@ -472,10 +482,130 @@ func _studio_route() -> void:
 	await _click("finish")
 	await _shot("24-return")
 	await _click("bench")
-	await _remove_last()
-	await _install(8)
+	await _warranty()
 	await _key(KEY_T)
 	_check(shop.settled and shop.summary().net == game.shift.order.reward and shop.stock().is_empty(), "返修按原件交付，无重复加付")
+
+
+func _center_shots() -> void:
+	for i in 3:
+		await _key(KEY_SPACE)
+		await _frames(20)
+	_check(game.shift.book.trial.shots.size() == 3, "完成三发采样")
+
+
+func _retest() -> void:
+	await _key(KEY_R)
+	await _center_shots()
+	_check(game.shift.book.trial.phase == "passed" and game.shift.book.trial.bonus == 60, "复测合格并计入附加款")
+	await _click("bench")
+
+
+func _warranty() -> void:
+	await _click("submit")
+	_check(game.proof.visible and game.shift.book.trial.service, "原件保修从工位进入试射")
+	await _center_shots()
+	await _click("diag_magazine")
+	await _click("repair")
+	_check(game.shift.progress == 8 and game.shift.book.summary().repairs == 0, "保修不扣款且实物需重装")
+	await _click("bench")
+	await _install(8)
+	await _retest()
+
+
+func _proof_route() -> void:
+	await _click("range")
+	_check(game.proof.visible and not game.terminal.visible, "从采购打开试射台")
+	await _key(KEY_SPACE)
+	_check(game.shift.book.trial.shots.is_empty(), "装配未完成不能击发")
+	await _key(KEY_B)
+	await _click("buy_B-001")
+	await _click("finish")
+	await _click("paint_3")
+	await _type("piece_title", "巡夜灯")
+	await _type("piece_engraving", "站台尽头")
+	await _key(KEY_ESCAPE)
+	await _click("apply_finish")
+	await _click("bench")
+	for i in 9:
+		await _install(i)
+	await _shot("25-ready")
+	await _click("range")
+	_check(game.proof.visible and game.bench == null and not game.dock.visible, "工位进入靶道")
+	await _shot("26-lane")
+	var center: Vector2 = game.proof.lane.position + game.proof.lane.CENTER
+	_mouse(center + Vector2(128,0), true)
+	_mouse(center + Vector2(128,0), false)
+	await _frames(3)
+	_check(game.shift.book.trial.shots.is_empty(), "靶外点击不消耗试射次数")
+	_mouse(center + Vector2(-8,5), true)
+	_mouse(center + Vector2(-8,5), false)
+	await _frames(1)
+	_check(game.shift.book.trial.shots.size() == 1 and game.shift.book.trial.shots[0].aim_x < 0, "鼠标击发记录相对靶心的落点")
+	await _shot("27-flash")
+	await _key(KEY_ESCAPE)
+	await _key(KEY_T)
+	_check(not game.shift.book.settled and game.shift.campaign.rep.rust == 0, "未完成试射不能交单且不扣声望")
+	await _start()
+	await _key(KEY_R)
+	_check(game.shift.book.trial.shots.size() == 1, "读档继续未完成的靶纸")
+	await _click("shoot")
+	await _key(KEY_SPACE)
+	_check(game.shift.book.trial.phase == "diagnose" and not game.shift.book.trial.shots[1].hit, "第二发断讯")
+	await _frames(20)
+	await _shot("28-diagnose")
+	await _click("diag_grip")
+	_check(game.shift.book.balance == 860 and game.shift.book.trial.phase == "diagnose", "误判可改选")
+	await _click("diag_magazine")
+	_check(game.shift.book.trial.phase == "repair" and game.shift.book.trial.fee == 65, "故障与维修报价")
+	await _shot("29-repair")
+	await _start()
+	await _click("range_stock")
+	await _click("repair")
+	_check(game.shift.progress == 8 and game.shift.book.balance == 795 and game.shift.book.trial.required, "扣一次维修费，去工位复装")
+	await _shot("30-rebuild")
+	await _click("bench")
+	await _install(8)
+	await _click("submit")
+	_check(game.proof.visible, "装好后提交跳转复测")
+	await _center_shots()
+	await _frames(22)
+	_check(game.shift.book.trial.bonus == 60 and game.shift.order.reward == 1100, "试射、定制与基础报价相加")
+	await _shot("31-pass")
+	await _click("bench")
+	await _key(KEY_T)
+	_check(game.shift.book.settled and game.shift.book.balance == 1835 and game.shift.campaign.rep.rust == 2, "试射合格保留质量声望，结算余额正确")
+	await _shot("32-final")
+	await _start()
+	await _click("range")
+	await _key(KEY_SPACE)
+	_check(game.proof.visible and game.shift.book.balance == 1835 and game.shift.book.trial.shots.size() == 3, "结算后重开只读靶纸")
+	await _key(KEY_ESCAPE)
+	await _click("next")
+	await _click("choose_file")
+	for day in [2, 3]:
+		await _click("next")
+		await _click("buy_A-%03d" % day)
+		await _click("bench")
+		await _install(8)
+		await _key(KEY_T)
+	await _click("next")
+	await _click("choose_bond")
+	await _click("next")
+	_check(game.shift.book.trial.service and game.shift.book.selected_id == "B-001", "返修件与首单修复件同批号")
+	await _shot("33-service")
+	await _click("range_stock")
+	await _center_shots()
+	await _click("diag_magazine")
+	await _frames(20)
+	await _shot("34-warranty")
+	await _click("repair")
+	await _click("bench")
+	await _install(8)
+	await _retest()
+	await _key(KEY_T)
+	_check(game.shift.book.summary().repairs == 0 and game.shift.book.summary().net == game.shift.order.reward and game.shift.book.settled, "保留批号与油漆，保修无重复工费")
+	await _shot("35-settlement")
 
 
 func _shutdown() -> void:

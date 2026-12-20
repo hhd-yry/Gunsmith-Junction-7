@@ -47,7 +47,7 @@ func _update_order() -> void:
 
 func _sync_quote() -> void:
 	if book.studio != null:
-		order.reward = book.studio.reward()
+		order.reward = book.studio.reward() + book.trial.bonus
 
 
 func arrange(slots: Array) -> Array:
@@ -107,27 +107,33 @@ func panel_data() -> Dictionary:
 		"summary": book.summary(), "ledger": book.ledger(), "progress": progress,
 	}
 	if campaign.day > 0:
+		model["range"] = book.trial.model()
 		model.campaign = campaign.model()
 		model.studio = book.studio.model(book.fitted())
 	return model
 
 
 func record_progress(count: int) -> void:
+	if count < progress and book.reopen():
+		_sync_quote()
 	if book.needs_service and count <= issued_count:
 		book.service_return()
 	progress = count
 
 
-func _advance() -> Dictionary:
+func _advance(live := true, recall := false) -> Dictionary:
 	if not book.settled or campaign.pending:
 		return {"ok": false, "message": "请先交付并回复本单来信"}
 	if book.round_no + 1 >= campaign.start_round:
-		campaign.begin(book.demand)
+		campaign.begin(book.demand, live or recall)
 	legacy_layout = false
-	var result := book.next_order(campaign.prices, campaign.returned_id)
+	var result := book.next_order(campaign.prices, campaign.returned_id, campaign.recurring_return())
 	consumed_id = ""
 	progress = issued_count + 1 if book.needs_service else issued_count
 	_update_order()
+	# 第四阶段的历史工单按当时规则重放。新返修单另记收件事件。
+	if live and book.needs_service:
+		book.receive_return(campaign.inspection_id())
 	return result
 
 
@@ -135,6 +141,19 @@ func transact(kind: String, id: String = "") -> Dictionary:
 	var previous := book.fitted()
 	var result: Dictionary
 	match kind:
+		"fire":
+			var target := id.split(",")
+			if progress != issued_count + 1:
+				return {"ok": false, "message": "请先在工位装齐九件"}
+			if target.size() != 2 or target[0].length() > 4 or target[1].length() > 4 or not target[0].is_valid_int() or not target[1].is_valid_int():
+				return {"ok": false, "message": "无效的纸靶坐标"}
+			result = book.fire(int(target[0]), int(target[1]))
+		"diagnose": result = book.diagnose(id)
+		"repair":
+			var part := book.trial.diagnosed
+			result = book.repair(book.trial.batch)
+			if result.ok:
+				record_progress(_index_for(part))
 		"bid":
 			var pair := id.split("|")
 			if pair.size() != 2 or not pair[1].is_valid_int() or pair[1].length() > 4:
@@ -175,6 +194,9 @@ func approve(order_id: String, instance_id: String, reward: int, installed: Dict
 		var expected: String = slots[part] if not slots[part].is_empty() else "kit01/" + part
 		if installed.get(part, "kit01/" + part) != expected:
 			return {"ok": false, "message": "升级件与工位不符，请重新选货"}
+	# 工坊内部未完成复测时拒绝提交，不产生客户拒收和声望损失。
+	if book.trial.required:
+		return {"ok": false, "message": "请完成三发试射并通过复测"}
 	var actual := _delivery_lot()
 	var result: Dictionary = book.settle(book.round_no, reward)
 	if result.ok:
@@ -189,7 +211,7 @@ func dump_state() -> Dictionary:
 	return {
 		"book": book.dump_state(), "progress": progress, "consumed": consumed_id,
 		"campaign": campaign.snapshot(),
-		"workshop": {"version": 4, "layout": legacy_layout, "parts": book.fitted(), "design": _design_record().get("design", {})},
+		"workshop": {"version": 5, "trial": book.trial.model(), "layout": legacy_layout, "parts": book.fitted(), "design": _design_record().get("design", {})},
 		"order_id": order.id, "reward": int(order.reward),
 	}
 
@@ -239,15 +261,24 @@ func restore(data: Dictionary) -> bool:
 		return false
 	if data.has("workshop"):
 		var stamp = data.workshop
-		if not stamp is Dictionary or not _integer(stamp.get("version"), 4, 4) or not stamp.get("layout") is bool:
+		if not stamp is Dictionary or not _integer(stamp.get("version"), 4, 5) or not stamp.get("layout") is bool:
 			return false
 		if not stamp.get("parts") is Dictionary or not stamp.get("design") is Dictionary:
 			return false
 		if stamp.parts != restored.fitted() or stamp.design != candidate._design_record().get("design", {}):
 			return false
+		if stamp.version == 5:
+			# JSON 读档后数值为浮点型，嵌套字典的判等需统一数值类型。
+			var proof := restored.trial.model()
+			if not stamp.get("trial") is Dictionary or (stamp.trial != proof and stamp.trial != JSON.parse_string(JSON.stringify(proof))):
+				return false
+			if not restored.trial.shots.is_empty() and n <= issued_count:
+				return false
 		legacy_layout = stamp.layout
 	else:
 		legacy_layout = true
+	if restored.needs_service and not restored.trial.service:
+		restored.receive_return(restored.selected_id)
 	book = restored
 	campaign = run
 	progress = int(n)
@@ -259,8 +290,11 @@ func restore(data: Dictionary) -> bool:
 func _replay(event: Array, replies: Array) -> bool:
 	if event.is_empty() or not event[0] is String:
 		return false
-	if event[0] == "next":
-		return event.size() == 1 and _advance().ok
+	if event[0] in ["next", "recall"]:
+		var recall: bool = event[0] == "recall"
+		return event.size() == 1 and _advance(false, recall).ok and recall == campaign.recurring_return()
+	if event[0] == "warranty" and (event.size() != 2 or event[1] != campaign.inspection_id()):
+		return false
 	if event[0] == "settle":
 		if event.size() != 3 or not _integer(event[2], 1, 1000000) or event[2] != order.reward:
 			return false

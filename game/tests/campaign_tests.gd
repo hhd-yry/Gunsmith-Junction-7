@@ -38,6 +38,16 @@ func _finish(s: Session) -> bool:
 		if not s.transact("buy", "A-%03d" % s.book.round_no).ok:
 			return false
 	s.record_progress(9)
+	if s.book.trial.service:
+		for i in 3:
+			if not s.transact("fire", "0,0").ok:
+				return false
+		if not s.transact("diagnose", "magazine").ok or not s.transact("repair").ok:
+			return false
+		s.record_progress(9)
+		for i in 3:
+			if not s.transact("fire", "0,0").ok:
+				return false
 	return s.approve(s.order.id, s.book.selected_id, s.order.reward).ok
 
 

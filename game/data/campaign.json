@@ -134,7 +134,7 @@
       "rep": "rust",
       "reward": 780,
       "return_day": 1,
-      "flavor": "小刀那件 {lot}。拆下再装，换新的也成。",
+      "flavor": "小刀那件 {lot}。试射台亮了红灯，劳你查清楚再还他。",
       "brief": "博恩送回了 {lot}。收条背后有小刀的字，「找到娘了。车不载客。」",
       "return_note": {
         "rework": {

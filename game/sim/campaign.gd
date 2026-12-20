@@ -24,6 +24,9 @@ var _yesterday: Dictionary = {}
 var _dispatch: Dictionary = {}
 var _sold := {}
 var _works := {}
+# 自由经营每位常客只保留最近一件实物，不随经营天数累积历史副本。
+var _last_delivery := {}
+var _recall := {}
 
 
 func client_group() -> String:
@@ -31,7 +34,23 @@ func client_group() -> String:
 
 
 func returned_work() -> Dictionary:
+	if not _recall.is_empty():
+		return _recall.work.duplicate(true)
 	return _works.get(int(_job.get("return_day", 0)), {}).duplicate(true)
+
+
+func recurring_return() -> bool:
+	return not _recall.is_empty()
+
+
+func inspection_id() -> String:
+	if recurring_return():
+		var slots: Dictionary = _recall.work.slots
+		var order := ["slide", "grip"] if day % 8 == 5 else ["grip", "slide"]
+		for part in order:
+			if not slots[part].is_empty():
+				return slots[part]
+	return returned_id
 
 var _service_log := {}
 var _queue: Array = []
@@ -59,7 +78,8 @@ func _publish(article: Dictionary) -> void:
 		column.pop_back()
 
 
-func begin(demand: Dictionary) -> void:
+func begin(demand: Dictionary, allow_return := false) -> void:
+	_recall = {}
 	day += 1
 	rep_note = ""
 	reply = ""
@@ -78,8 +98,18 @@ func begin(demand: Dictionary) -> void:
 	_bonus = 80 if points >= 6 else (40 if points >= 3 else 0)
 	contract = {"customer": _job.customer, "faction": _job.faction, "reward": int(_job.reward) + _bonus,
 		"flavor": _format(_job.flavor)}
-	for article in _job.news:
-		_publish(article)
+	# 先让自由经营的六位客人轮一遍。之后每四单安排一次回访。
+	var first_visit: int = jobs.size() + script_data.repeat.size() + 1
+	if allow_return and day >= first_visit and (day - first_visit) % 4 == 0 and _last_delivery.has(_job.customer):
+		_recall = _last_delivery[_job.customer]
+		returned_id = _recall.id
+		contract.reward = 320 + _bonus
+		contract.flavor = "第 %d 单的旧货，试射纸上的印子有点怪。" % _recall.day
+		_publish({"channel": 0, "title": "%s拿着旧收据回店" % _job.customer,
+			"body": "上回是第 %d 单，批号 %s。老客保修，请把复测靶纸留在账上。" % [_recall.day, returned_id]})
+	else:
+		for article in _job.news:
+			_publish(article)
 	if _job.has("return_note"):
 		var status: String = _service_log[int(_job.return_day)]
 		_publish(_job.return_note[status])
@@ -132,6 +162,8 @@ func delivered(lot: Dictionary, work: Dictionary = {}) -> void:
 		_sold[day] = lot.id
 		if not work.is_empty():
 			_works[day] = work.duplicate(true)
+	if day > script_data.jobs.size() and not work.is_empty():
+		_last_delivery[_job.customer] = {"id": lot.id, "work": work.duplicate(true), "day": day}
 	var checked: bool = lot.quality == "pass"
 	if day <= script_data.jobs.size():
 		_service_log[day] = "rework" if _rejected else ("checked" if checked else "untested")
@@ -195,6 +227,8 @@ func model() -> Dictionary:
 		standings.append({"name": script_data.factions[key], "score": rep[key],
 			"delta": rep[key] - _before[key], "benefit": market.benefit_for(key, rep[key])})
 	var brief := _format(_job.brief)
+	if recurring_return():
+		brief = "%s送回第 %d 单的成品 %s。保修后请带上新靶纸。" % [_job.customer, _recall.day, returned_id]
 	if _bonus > 0:
 		brief += "  ·  声望酬金 +%d" % _bonus
 	return {

@@ -25,6 +25,7 @@ var _notice := ""
 var _chosen: Dictionary
 var _campaign: Dictionary
 var _studio: Dictionary
+var _trial: Dictionary
 var _part := "magazine"
 var _channel := 0
 var _locked := false
@@ -58,6 +59,7 @@ func present(model: Dictionary, tab: String, notice: String) -> void:
 	_model = model
 	_campaign = upcoming
 	_studio = model.get("studio", {})
+	_trial = model.get("range", {})
 	_tab = tab
 	if model.settled and tab in ["shop", "stock"]:
 		_tab = "ledger"
@@ -150,6 +152,8 @@ func _header() -> void:
 	var tabs := {"shop": "采购", "stock": "库存  %d" % _model.stock.size()}
 	if not _studio.is_empty():
 		tabs.finish = "定制  C"
+	if not _trial.is_empty():
+		tabs.range = "靶纸  R" if _model.settled and _trial.phase == "passed" else "试射  R"
 	tabs.ledger = "账单"
 	if not _campaign.is_empty():
 		tabs.radio = "电台  J"
@@ -157,14 +161,18 @@ func _header() -> void:
 	if _pending():
 		tabs.story = "来信"
 	var x := 26
-	var tab_width := 88 if not _campaign.is_empty() else 108
+	var tab_width := 79 if not _trial.is_empty() else 88
 	for key in tabs:
 		var active: bool = key == _tab
 		var unavailable: bool = bidding or (_model.settled and key in ["shop", "stock"])
+		if key == "range" and _model.settled and _trial.phase != "passed":
+			unavailable = true
 		var tab_button := _button(tabs[key], key, "", x, 81, tab_width, 40, "tab", unavailable or active)
 		if active:
 			tab_button.add_theme_color_override("font_disabled_color", GOLD)
 			_rect(x, 121, tab_width, 3, GOLD)
+		elif key == "range" and not unavailable:
+			tab_button.add_theme_color_override("font_color", GOLD if _trial.required else GREEN)
 		elif key == "story":
 			tab_button.add_theme_color_override("font_color", GOLD)
 		x += tab_width + 2
@@ -173,12 +181,18 @@ func _header() -> void:
 	if bidding:
 		hint = "自由议价   /   Esc 返回"
 		tone = GOLD
+	elif _tab in ["shop", "stock"] and _trial.get("required", false):
+		hint = "按 R 试射，排查故障后复检" if _model.progress == 9 else "先在工位装齐，再按 R 复检"
+		tone = GOLD
 	elif _tab in ["shop", "stock"] and _model.get("needs_service", false):
-		hint = "旧件已到店，可直接去工位拆检，无需采购"
+		hint = "旧件已到店，可直接去工位拆检"
 		tone = GOLD
 	elif _tab == "stock" and not _campaign.get("rep_note", "").is_empty():
 		hint = _campaign.rep_note
 		tone = RED
+	elif _tab in ["shop", "stock"] and _trial.get("phase") == "passed":
+		hint = "试射已通过   /   交付加付 +%d" % _trial.bonus
+		tone = GREEN
 	elif _tab == "shop" and _chosen.get("source") == "returned":
 		hint = "返修原件已选用，可直接去工位装回"
 	elif _tab == "stock":
@@ -188,9 +202,9 @@ func _header() -> void:
 	elif _tab == "ledger":
 		hint = "本单已结算" if _model.settled else "交付后结算酬金"
 	elif _tab == "standing":
-		hint = "三方关系    /    声望范围  −5 至 +10"
+		hint = "三方声望   /   −5 至 +10"
 	elif _tab == "radio":
-		hint = "调度室接收记录    /    最新消息在上方"
+		hint = "调度记录   /   最新消息在上方"
 	elif _tab == "story":
 		hint = "工单已结算    /    等待你的回复"
 	var edge := 798 if _tab == "ledger" else 934
@@ -261,7 +275,7 @@ func _bid_dialog() -> void:
 	var benefit := current - initial if client else initial - current
 	_text("酬金提高" if client else "节省货款", 48, 322, 138, 40, 15, DIM)
 	_text("%d 信用点" % benefit, 191, 322, 174, 40, 17, GREEN, HORIZONTAL_ALIGNMENT_RIGHT)
-	var detail := "零件加付与定制奖励另计" if client else "还价后需返回采购页购买"
+	var detail := "零件、定制与试射奖励另计" if client else "还价后需返回采购页购买"
 	_text(detail, 48, 376, 316, 40, 14, DIM)
 
 	_rect(399, 144, 535, 294, PANEL)
@@ -457,7 +471,9 @@ func _inventory() -> void:
 		_text(price, 407, y, 94, 53 if not premium else 30, 15)
 		if premium:
 			_text("交付 +%d" % premium, 407, y + 27, 117, 23, 13, GREEN)
-		if row.quality == "unknown":
+		if row.quality == "unknown" and row.source == "returned":
+			_text("按 R 诊断", 530, y, 116, 53, 14, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
+		elif row.quality == "unknown":
 			_button("检测  −%d" % row.fee, "test", row.id, 530, y + 8, 116, 37, "normal", row.fee > _model.balance)
 		if row.source == "returned" or row.credit:
 			var label := "客供旧件" if row.source == "returned" else "不可回收"
@@ -486,17 +502,22 @@ func _ledger() -> void:
 	_rect(26, 144, 378, height, PANEL)
 	_text("本单收支", 46, 155, 156, 32, 18)
 	_text("信用点", 252, 155, 132, 32, 13, DIM, HORIZONTAL_ALIGNMENT_RIGHT)
-	var labels := ["期初余额", "采购", "检测", "回收", "交付酬金", "当前余额"]
-	var amounts := [summary.opening, -summary.purchases, -summary.fees, summary.recycled, summary.income, summary.closing]
+	# 期初和当前余额并排，支出与收入各占一列，保留结算后的声望和来信。
+	var first := 187 if compact else 197
+	var step := 26 if compact else 35
+	_amount_pair("期初余额", summary.opening, 46, first, step, true)
+	_amount_pair("当前余额", summary.closing, 226, first, step, true)
+	_rect(46, first + step + 3, 338, 1, RULE)
+	var row := first + step + 8
+	_amount_pair("采购", -summary.purchases, 46, row, step)
+	_amount_pair("检测", -summary.fees, 46, row + step, step)
 	if not _studio.is_empty():
-		labels.insert(4, "定制工艺")
-		amounts.insert(4, -int(summary.get("finish", 0)))
-	var step := 21 if compact else 26
-	for i in labels.size():
-		var y := (182 if compact else 194) + i * step
-		_text(labels[i], 46, y, 188, step, 14, DIM)
-		var value := str(amounts[i]) if i == 0 or i == labels.size() - 1 else _signed(amounts[i])
-		_text(value, 232, y, 152, step, 15, TEXT, HORIZONTAL_ALIGNMENT_RIGHT)
+		_amount_pair("定制工艺", -int(summary.get("finish", 0)), 46, row + 2 * step, step)
+	if not _trial.is_empty():
+		_amount_pair("返修支出", -int(summary.get("repairs", 0)), 46, row + 3 * step, step)
+		_amount_pair("试射奖励", int(summary.get("range_bonus", 0)), 226, row + 2 * step, step)
+	_amount_pair("回收", summary.recycled, 226, row, step)
+	_amount_pair("交付酬金", summary.income, 226, row + step, step)
 	var divider := 332 if compact else 383
 	_rect(46, divider, 338, 1, RULE)
 	_text("实际净变动", 46, divider + 4, 158, 37, 16)
@@ -506,10 +527,13 @@ func _ledger() -> void:
 	_text("本单流水", 438, 155, 102, 32, 18)
 	if not _studio.is_empty() and not _studio.title.is_empty():
 		_text("《%s》" % _studio.title, 540, 155, 260, 32, 14, GOLD)
-	_text("共 %d 笔" % _model.ledger.size(), 711, 155, 203, 32, 13, DIM, HORIZONTAL_ALIGNMENT_RIGHT)
-	_rect(438, 194, 476, 1, RULE)
 	var spacing := 33 if compact else 38
 	var visible_rows := 5 if compact else 6
+	var total := "共 %d 笔" % _model.ledger.size()
+	if _model.ledger.size() > visible_rows:
+		total = "滚轮查看   /   " + total
+	_text(total, 743, 155, 171, 32, 13, DIM, HORIZONTAL_ALIGNMENT_RIGHT)
+	_rect(438, 194, 476, 1, RULE)
 	var list := _scroll_list(438, 200, 480, visible_rows * spacing, spacing * _model.ledger.size(), true)
 	if _model.ledger.is_empty():
 		_text("本单还没有交易", 0, 64, 454, 67, 15, DIM, HORIZONTAL_ALIGNMENT_CENTER, list)
@@ -534,6 +558,12 @@ func _ledger() -> void:
 			note = _campaign.headline
 		_text(label, 46, 414, 70, 27, 14, GOLD)
 		_text(note, 118, 414, 800, 27, 14)
+
+
+func _amount_pair(label: String, amount: int, x: int, y: int, h: int, balance := false) -> void:
+	_text(label, x, y, 68, h, 14, DIM)
+	var value := str(amount) if balance else _signed(amount)
+	_text(value, x + 68, y, 90, h, 15, TEXT if balance else _amount_color(amount), HORIZONTAL_ALIGNMENT_RIGHT)
 
 
 func _scroll_list(x: int, y: int, w: int, h: int, content_height: int, bottom := false) -> Control:
@@ -659,8 +689,8 @@ func _footer() -> void:
 	elif _tab == "ledger":
 		help = "可用滚轮查看本单流水。"
 		if not _studio.is_empty():
-			help = "委托 %d  +  零件 %d  +  定制 %d    /    交付时另扣工艺费 %d" % [
-					_studio.contract, _studio.premium, _studio.bonus, _studio.fee]
+			help = "委托 %d  +  零件 %d  +  定制 %d  +  试射 %d   /   工费 −%d" % [
+					_studio.contract, _studio.premium, _studio.bonus, _trial.get("bonus", 0), _studio.fee]
 	elif _tab == "finish":
 		help = "外观已随成品交付。" if _model.settled else "应用定制后可在工位检视成品，交付通过后结算工艺费。"
 	elif _tab == "radio":
@@ -669,26 +699,32 @@ func _footer() -> void:
 		help = "声望由交付与回信改变。已确认的本单报价保持不变。"
 	elif _tab == "story":
 		help = "点击选项后将自动存档。你也可以先去电台或声望页了解近况。"
-	if _tab in ["shop", "stock"] and _model.get("needs_service", false):
-		help = "在工位拆下末件，再把原件装回，也可以换用库存。"
+	if _tab in ["shop", "stock"] and _trial.get("required", false):
+		help = "按 R 进入试射台诊断。维修或更换后，在工位装齐，再试射三发。"
+	elif _tab == "stock" and not _trial.is_empty() and _trial.phase != "passed" and not _model.get("needs_service", false):
+		help = "装齐后按 R 试射，合格可获加付。普通委托也可直接交付。"
 	_text("提示" if _notice.is_empty() else "通知", 26, 467, 106, 22, 13, GOLD)
 	var negotiate: bool = not _model.settled and not _studio.is_empty() and _tab in ["shop", "ledger"]
-	var width := 528 if _model.settled or negotiate else 680
+	var inspect: bool = _tab == "stock" and _model.progress == 9 and _trial.get("required", false)
+	var width := 528 if _model.settled or negotiate or inspect else 680
 	var info := _text(help if _notice.is_empty() else _notice, 26, 488, width, 45, 14)
 	info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	info.vertical_alignment = VERTICAL_ALIGNMENT_TOP
 	if negotiate:
 		var closed: bool = _studio.deal.get("closed", false)
 		_button("酬金已议定" if closed else "谈酬金", "negotiate", "client", 570, 474, 154, 47, "normal", closed)
+	if inspect:
+		var inspect_title: String = {"diagnose": "故障诊断", "repair": "查看维修", "firing": "继续试射"}.get(_trial.phase, "去试射")
+		_button(inspect_title + "  R", "range_stock", "", 570, 474, 154, 47, "primary")
 	if _tab == "story":
 		_button("返回账单", "back_ledger", "", 736, 474, 198, 47)
 	elif _model.settled:
 		_button("返回成品", "bench", "", 570, 474, 154, 47)
 		_button("回应来信" if _pending() else "下一单", "next", "", 736, 474, 198, 47, "primary")
 	elif _tab == "stock" and _chosen.get("quality", "") == "fail":
-		_button("去采购换货", "replace", "", 736, 474, 198, 47, "primary")
+		_button("去采购换货", "replace", "", 736, 474, 198, 47, "normal" if inspect else "primary")
 	else:
-		_button("去工位", "bench", "", 736, 474, 198, 47, "primary" if _model.selected_id != "" else "normal")
+		_button("去工位", "bench", "", 736, 474, 198, 47, "primary" if not inspect and _model.selected_id != "" else "normal")
 
 
 func _quality(row: Dictionary, x: int, y: int) -> void:
@@ -729,6 +765,8 @@ func _activate(kind: String, id: String) -> void:
 	elif kind == "ask_restart":
 		confirming = true
 		_redraw()
+	elif kind == "range_stock":
+		action.emit("range", "")
 	elif kind == "replace":
 		_part = "magazine"
 		action.emit("shop", "")

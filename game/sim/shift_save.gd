@@ -2,7 +2,8 @@ extends RefCounted
 ## 单进程本地自动存档。只检查外层格式，订单及交易状态由调用方验证。
 
 const VERSION := 2
-const DEFAULT_PATH := "user://gj7-shift-v4.json"
+const DEFAULT_PATH := "user://gj7-shift-v5.json"
+const STUDIO_PATH := "user://gj7-shift-v4.json"
 const PREVIOUS_PATH := "user://gj7-shift-v3.json"
 const LEGACY_PATH := "user://gj7-shift-v2.json"
 
@@ -16,8 +17,18 @@ var last_error: String:
 func _init(path: String = DEFAULT_PATH) -> void:
 	_path = path
 	# Windows 试玩包的存档和游戏一起移动，编辑器和显式测试路径沿用原配置。
-	if path == DEFAULT_PATH and not OS.has_feature("editor") and OS.get_name() == "Windows":
-		_path = OS.get_executable_path().get_base_dir().path_join("saves").path_join(DEFAULT_PATH.get_file())
+	if path in [DEFAULT_PATH, STUDIO_PATH] and not OS.has_feature("editor") and OS.get_name() == "Windows":
+		_path = OS.get_executable_path().get_base_dir().path_join("saves").path_join(path.get_file())
+
+
+static func older_paths() -> Array:
+	var paths := [STUDIO_PATH]
+	if not OS.has_feature("editor") and OS.get_name() == "Windows":
+		var folder := OS.get_executable_path().get_base_dir()
+		if folder.get_file() == "GJ7-Phase5-Windows":
+			paths.append(folder.get_base_dir().path_join("GJ7-Phase4-Windows/saves").path_join(STUDIO_PATH.get_file()))
+	paths.append_array([PREVIOUS_PATH, LEGACY_PATH])
+	return paths
 
 
 ## 区分首次运行与有存档但全部损坏。临时文件不代表一次已完成的保存。

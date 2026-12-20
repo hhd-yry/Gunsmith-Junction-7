@@ -4,6 +4,7 @@ extends Node
 const Session := preload("res://sim/workshop_session.gd")
 const Storage := preload("res://sim/shift_save.gd")
 const Terminal := preload("res://ui/trade_panel.gd")
+const RangePanel := preload("res://ui/range_panel.gd")
 const Dock := preload("res://ui/shift_dock.gd")
 const Bench := preload("res://scenes/main.tscn")
 const Audio := preload("res://ui/bench_audio.gd")
@@ -14,6 +15,7 @@ var previous_path := ""
 var shift: Session
 var terminal := Terminal.new()
 var dock := Dock.new()
+var proof := RangePanel.new()
 var _sound := Audio.new()
 var bench
 var _store: Storage
@@ -27,6 +29,8 @@ func _ready() -> void:
 	add_child(_sound)
 	add_child(terminal)
 	add_child(dock)
+	add_child(proof)
+	proof.action.connect(_range_action)
 	dock.hide()
 	terminal.action.connect(_trade)
 	dock.navigate.connect(_navigate)
@@ -44,12 +48,13 @@ func _resume() -> String:
 	_store = Storage.new(save_path)
 	var source := _store
 	if not source.has_data():
-		var previous := Storage.PREVIOUS_PATH if save_path == Storage.DEFAULT_PATH else previous_path
-		if previous.is_empty():
-			return ""
-		source = Storage.new(previous)
-		if save_path == Storage.DEFAULT_PATH and not source.has_data():
-			source = Storage.new(Storage.LEGACY_PATH)
+		var paths := Storage.older_paths() if save_path == Storage.DEFAULT_PATH else [previous_path]
+		for path in paths:
+			if path.is_empty():
+				continue
+			source = Storage.new(path)
+			if source.has_data():
+				break
 	if not source.has_data():
 		return ""
 	var fallback := false
@@ -80,6 +85,10 @@ func _update_dock() -> void:
 
 
 func _open(tab: String, notice := "") -> void:
+	if tab == "range" and (shift.book.studio == null or (shift.book.settled and shift.book.trial.phase != "passed")):
+		tab = "ledger"
+		notice = "本单没有试射记录。"
+	proof.hide()
 	if is_instance_valid(bench):
 		bench.set_process_unhandled_input(false)
 		bench.set_physics_process(false)
@@ -96,10 +105,39 @@ func _open(tab: String, notice := "") -> void:
 		notice = "下一单开启《回程票》后可查看电台和声望。"
 	if _save_problem:
 		notice += "   本轮未存档。"
-	terminal.present(shift.panel_data(), _page, notice)
+	if _page == "range":
+		terminal.leave()
+		proof.present(shift.panel_data(), notice)
+	else:
+		terminal.present(shift.panel_data(), _page, notice)
+
+
+func _range_action(kind: String, id := "") -> void:
+	if not proof.visible:
+		return
+	match kind:
+		"back", "bench":
+			if shift.book.settled:
+				_open("ledger")
+			else:
+				_to_bench()
+		"stock", "ledger": _open(kind)
+		"fire", "diagnose", "repair":
+			var result := shift.transact(kind, id)
+			if result.ok:
+				_persist()
+			var notice: String = result.message
+			if _save_problem:
+				notice += "   本轮未存档。"
+			proof.present(shift.panel_data(), notice, not result.ok or _save_problem)
+			if result.ok and kind == "fire":
+				proof.lane.blast(shift.book.trial.shots.back().hit)
+			else:
+				_sound.play_cue("place" if result.ok else "reject")
 
 
 func _to_bench() -> void:
+	proof.hide()
 	terminal.leave()
 	if _page == "finish":
 		# 待预览视口释放，再建立工位，两个场景不会同时占用模型资源。
@@ -121,7 +159,7 @@ func _trade(kind: String, id: String = "") -> void:
 	if not terminal.visible:
 		return
 	match kind:
-		"shop", "stock", "ledger", "radio", "standing", "finish":
+		"shop", "stock", "ledger", "radio", "standing", "finish", "range":
 			_open(kind)
 			return
 		"next":
@@ -149,7 +187,7 @@ func _trade(kind: String, id: String = "") -> void:
 			_page = "shop"
 			if shift.book.needs_service:
 				_page = "stock"
-				result.message = "原件 %s 已装在返修品上。去工位右键拆下，再装回原件或换件。" % shift.book.selected_id
+				result.message = "返修品 %s 已到店。按 R 试射，定位后修理或换件，复测合格再交付。" % shift.book.selected_id
 			else:
 				result.message += "。客户已预装八件。按 J 查看今日电台和行情。"
 		elif kind == "choose":
@@ -167,8 +205,8 @@ func _on_submission(accepted: bool, feedback: String) -> void:
 		var notice := "交付通过，报酬已入账。未用的库存会保留到下一单。"
 		if shift.book.studio != null:
 			var bill = shift.book.studio
-			notice = "交付通过   ·   委托 %d  +  零件 %d  +  定制 %d   /   工费 −%d" % [
-				bill.term.get("price", bill.base_reward), bill.premium, bill.craft.bonus, bill.craft.fee]
+			notice = "交付通过    委托 %d + 零件 %d + 定制 %d + 试射 %d    工费 −%d" % [
+				bill.term.get("price", bill.base_reward), bill.premium, bill.craft.bonus, shift.book.trial.bonus, bill.craft.fee]
 		_open("ledger", notice)
 	else:
 		_open("stock", feedback + "。请更换该批次或改用客户供料。")
@@ -182,7 +220,7 @@ func _navigate(destination: String) -> void:
 			_next()
 		else:
 			bench._deliver()
-	elif destination in ["shop", "stock", "ledger", "radio", "standing", "finish"]:
+	elif destination in ["shop", "stock", "ledger", "radio", "standing", "finish", "range"]:
 		_open(destination)
 
 
@@ -213,9 +251,16 @@ func _input(event: InputEvent) -> void:
 			_open("ledger")
 			get_viewport().set_input_as_handled()
 		return
-	var tab: String = {KEY_B: "shop", KEY_I: "stock", KEY_L: "ledger", KEY_J: "radio", KEY_K: "standing", KEY_C: "finish"}.get(event.keycode, "")
+	if proof.visible and event.keycode in [KEY_SPACE, KEY_ESCAPE, KEY_R]:
+		if event.keycode == KEY_SPACE:
+			proof.lane.pull()
+		else:
+			_range_action("back")
+		get_viewport().set_input_as_handled()
+		return
+	var tab: String = {KEY_R: "range", KEY_B: "shop", KEY_I: "stock", KEY_L: "ledger", KEY_J: "radio", KEY_K: "standing", KEY_C: "finish"}.get(event.keycode, "")
 	if not tab.is_empty():
-		if terminal.visible:
+		if terminal.visible or proof.visible:
 			_open(tab)
 		else:
 			_navigate(tab)
@@ -226,7 +271,7 @@ func _input(event: InputEvent) -> void:
 			_open("ledger")
 		else:
 			_to_bench()
-	elif terminal.visible and event.keycode == KEY_F11:
+	elif (terminal.visible or proof.visible) and event.keycode == KEY_F11:
 		var full := DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN
 		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED if full else DisplayServer.WINDOW_MODE_FULLSCREEN)
 	else:
