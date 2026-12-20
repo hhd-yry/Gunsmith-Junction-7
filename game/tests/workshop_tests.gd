@@ -1,6 +1,6 @@
 extends SceneTree
 ## 经营场景端到端测试。点击真实控件和三维碰撞体，仅用独立的临时档。
-## 带图形运行时可加 -- --shots 生成实际游玩截图到 user://proof-shots。
+## 带图形运行时可加 -- --shots 生成实际游玩截图到 user://mods-shots。
 
 const Scene := preload("res://scenes/workshop.tscn")
 const Session := preload("res://sim/workshop_session.gd")
@@ -30,7 +30,7 @@ func _check(condition: bool, label: String) -> void:
 func _shot(title: String) -> void:
 	if not capture:
 		return
-	var folder := ProjectSettings.globalize_path("user://proof-shots")
+	var folder := ProjectSettings.globalize_path("user://mods-shots")
 	DirAccess.make_dir_recursive_absolute(folder)
 	await _frames(1 if title == "27-flash" else 6)
 	RenderingServer.force_draw()
@@ -75,6 +75,8 @@ func _click(id: String) -> void:
 	var target: Node = game.terminal if game.terminal.visible else game.dock
 	if game.proof.visible:
 		target = game.proof
+	if game.mods.visible:
+		target = game.mods
 	var button := target.find_child(id, true, false) as Button
 	if not is_instance_valid(button) or button.disabled or not button.is_visible_in_tree():
 		_check(false, "找不到可用按钮 " + id)
@@ -120,7 +122,12 @@ func _watchdog() -> void:
 
 
 func _run() -> void:
-	create_timer(120.0).timeout.connect(_watchdog)
+	create_timer(165.0).timeout.connect(_watchdog)
+	if "--mods-only" in OS.get_cmdline_user_args():
+		await _start()
+		await _mod_route()
+		await _shutdown()
+		return
 	if "--range-only" in OS.get_cmdline_user_args():
 		await _start()
 		await _proof_route()
@@ -377,6 +384,9 @@ func _run() -> void:
 	await _click("ask_restart")
 	await _click("restart")
 	await _proof_route()
+	await _click("ask_restart")
+	await _click("restart")
+	await _mod_route()
 	await _shutdown()
 
 
@@ -606,6 +616,112 @@ func _proof_route() -> void:
 	await _key(KEY_T)
 	_check(game.shift.book.summary().repairs == 0 and game.shift.book.summary().net == game.shift.order.reward and game.shift.book.settled, "保留批号与油漆，保修无重复工费")
 	await _shot("35-settlement")
+
+
+func _mod_route() -> void:
+	await _shot("36-shop")
+	await _click("buy_B-001")
+	await _key(KEY_M)
+	_check(game.mods.visible and not game.terminal.visible, "库存进入改装台")
+	await _click("family_carbine")
+	_check(game.mods.find_child("mod_sight_halo",true,false).disabled, "不兼容改装件不可选择")
+	await _click("mod_sight_scope")
+	await _click("mod_shell_coil")
+	await _click("mod_emblem_star")
+	_check(game.mods.find_child("apply_mods",true,false).disabled and game.shift.book.selected_id == "B-001", "点数超限仅试装")
+	await _click("mod_shell_fin")
+	await _shot("37-patrol")
+	await _click("apply_mods")
+	_check(game.shift.book.selected_id == "" and game.shift.book.balance == 860, "不适配的已选弹匣退库")
+	await _key(KEY_I)
+	_check(game.terminal.find_child("select_B-001",true,false).disabled, "库存阻止装入不兼容件")
+	await _shot("38-return")
+	await _click("mods")
+	await _click("family_scatter")
+	await _click("mod_sight_halo")
+	await _click("mod_shell_coil")
+	await _click("mod_emblem_post")
+	await _shot("39-storm")
+	await _click("apply_mods")
+	_check(game.shift.order.reward == 1410 and game.shift.build_model().fee == 287, "改装加付计入报价，工费暂缓")
+	_check(game.shift.build_model().equipped[1].label == "荧光线圈", "工位实际改装槽与试装方案一致")
+	await _click("shop")
+	_check(game.terminal.find_child("buy_D-001",true,false).disabled and not game.terminal.find_child("buy_A-001",true,false).disabled, "采购屏蔽不适配货源")
+	await _shot("40-fit")
+	await _click("stock")
+	await _click("select_B-001")
+	await _click("finish")
+	await _click("paint_3")
+	await _type("piece_title", "红雨")
+	await _type("piece_engraving", "等你过桥")
+	await _key(KEY_ESCAPE)
+	await _click("apply_finish")
+	await _shot("41-design")
+	await _click("bench")
+	for i in 9:
+		await _install(i)
+	await _shot("42-bench")
+	await _click("mods")
+	_check(game.mods.draft.family == "scatter" and game.mods.draft.mods.emblem == "post", "工位打开实装方案")
+	await _key(KEY_ESCAPE)
+	_check(game.bench != null and game.shift.progress == 9, "退出改装台回到原工位")
+	await _key(KEY_R)
+	await _center_shots()
+	_check(game.shift.book.trial.phase == "diagnose" and game.shift.build_model().zone == 22, "雷雨带入试射并触发故障")
+	await _shot("43-trial")
+	await _click("diag_magazine")
+	await _click("repair")
+	await _click("bench")
+	await _install(8)
+	await _retest()
+	await _start()
+	_check(game.shift.build_model().family == "scatter" and game.shift.book.trial.phase == "passed" and game.shift.order.reward == 1610, "试射与改装共同存读")
+	await _click("bench")
+	await _key(KEY_T)
+	var bill = game.shift.book.summary()
+	_check(game.shift.book.balance == 2058 and bill.repairs == 65 and bill.mods == 287 and bill.mod_bonus == 510, "维修、工费及各项加付同时结算")
+	await _shot("44-bill")
+	await _key(KEY_M)
+	_check(game.mods.find_child("family_carbine",true,false).disabled and not game.mods.find_child("apply_mods",true,false), "已结算的方案只读")
+	await _click("ledger")
+	await _click("next")
+	await _click("choose_file")
+	await _click("next")
+	await _click("mods")
+	await _click("family_carbine")
+	await _click("recall_plan")
+	_check(game.mods.draft.mods.sight == "scope" and game.mods.draft.mods.shell == "fin", "跨单调出上次方案")
+	await _click("apply_mods")
+	await _click("shop")
+	_check(game.terminal.find_child("buy_B-002",true,false).disabled, "新工单按巡线适配")
+	await _click("buy_A-002")
+	await _click("bench")
+	for i in range(6,9):
+		await _install(i)
+	await _shot("45-carbine")
+	await _click("range")
+	await _center_shots()
+	await _shot("46-redzone")
+	_check(game.shift.book.trial.phase == "passed" and game.shift.build_model().zone == 30, "巡线方案与红区一致")
+	await _click("bench")
+	await _click("submit")
+	await _click("next")
+	await _click("buy_A-003")
+	await _click("bench")
+	await _install(8)
+	await _key(KEY_T)
+	await _click("next")
+	await _click("choose_bond")
+	await _click("next")
+	await _start()
+	await _click("mods")
+	_check(game.mods.draft.family == "scatter" and game.mods.find_child("family_carbine",true,false).disabled, "旧件返修锁定原型号")
+	_check(game.shift.book.build.bonus == 0 and game.shift.book.build.fee == 0 and game.shift.book.studio.design.title == "红雨", "保修不重复收费且保留定制")
+	await _shot("47-warranty")
+	await _click("bench")
+	await _warranty()
+	await _click("submit")
+	_check(game.shift.book.settled and game.shift.book.summary().mods == 0 and game.shift.book.summary().mod_bonus == 0, "返修通过且未重复加付")
 
 
 func _shutdown() -> void:

@@ -92,7 +92,7 @@ func _ready() -> void:
 		add_child(sound)
 	_parts_by_slot = _view.build(_slots, self)
 	if shift != null and shift.book.studio != null:
-		FinishView.apply_to(_parts_by_slot, shift.book.studio.design)
+		FinishView.apply_to(_parts_by_slot, shift.book.studio.design.merged(shift.book.build.current))
 	for body in _parts_by_slot.values():
 		_instances[body.get_meta("slot").instance_id] = body
 	if shift != null:
@@ -116,6 +116,7 @@ func _restore_job() -> void:
 		part.reparent(_gun_root, false)
 		part.transform = _view.installed_transform(part, index)
 		_view.cast_shadow(part, false)
+	FinishView.set_variant_visible(_parts_by_slot, _complete)
 	if shift.book.settled:
 		# 收据已入账。仅复原显示，不能再次请求结算。
 		_assembly.submit(_order, _balance)
@@ -134,6 +135,7 @@ func can_open_terminal() -> bool:
 
 func _record_progress() -> void:
 	if shift != null:
+		FinishView.set_variant_visible(_parts_by_slot, _complete)
 		shift.record_progress(_current_index)
 		progress_changed.emit()
 
@@ -388,7 +390,10 @@ func _frame_focus(enter: bool) -> void:
 
 func _inspection_transform() -> Transform3D:
 	var center := _camera.project_position(View.FOCUS_CENTER - Vector2(42, 25), 1.18)
-	return Transform3D(_camera.global_basis.scaled(Vector3.ONE * 1.45), center)
+	var zoom := 1.45
+	if shift != null and shift.book.build != null:
+		zoom = FinishView.inspection_scale(shift.book.build.current.family)
+	return Transform3D(_camera.global_basis.scaled(Vector3.ONE * zoom), center)
 
 
 func _isolate(subject: Node3D) -> void:
@@ -474,6 +479,7 @@ func _refresh(report: Dictionary = {}) -> void:
 					detail = "%s   %s\n%s\n\n批次质量   %s" % [data.label, batch.id, batch.name, grade]
 	_hud.lot_quality = shift.book.delivery_quality() if shift != null else ""
 	_hud.needs_service = shift != null and shift.book.needs_service
+	_hud.build = shift.build_model() if shift != null else {}
 	_hud.trial = shift.book.trial.model() if shift != null and shift.book.studio != null else {}
 	_hud.render(_order, _current_index, _slots.size(), next_label, report.state, report.evaluation, _delivered, detail)
 

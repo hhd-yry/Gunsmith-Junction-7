@@ -1,0 +1,163 @@
+{
+  "families": {
+    "pistol": {
+      "name": "信使手枪",
+      "short": "信使",
+      "zone": 20,
+      "budget": 5,
+      "cost": 0,
+      "bonus": 0,
+      "note": "轻便通用 · 全货源"
+    },
+    "carbine": {
+      "name": "巡线卡宾枪",
+      "short": "巡线",
+      "zone": 23,
+      "budget": 6,
+      "cost": 160,
+      "bonus": 185,
+      "note": "长机身 · 红区宽"
+    },
+    "scatter": {
+      "name": "雷雨霰弹枪",
+      "short": "雷雨",
+      "zone": 15,
+      "budget": 7,
+      "cost": 145,
+      "bonus": 190,
+      "note": "厚重双筒 · 改装点多"
+    }
+  },
+  "preferred": {
+    "rust": "scatter",
+    "iron": "carbine",
+    "abbey": "pistol"
+  },
+  "slots": {
+    "sight": "镜标",
+    "shell": "外壳",
+    "emblem": "徽记"
+  },
+  "items": {
+    "dot": {
+      "slot": "sight",
+      "name": "光点标",
+      "points": 1,
+      "fee": 30,
+      "bonus": 40,
+      "zone": 2,
+      "fit": "all"
+    },
+    "halo": {
+      "slot": "sight",
+      "name": "圆环镜",
+      "points": 2,
+      "fee": 50,
+      "bonus": 75,
+      "zone": 4,
+      "fit": "ps"
+    },
+    "scope": {
+      "slot": "sight",
+      "name": "巡线镜",
+      "points": 3,
+      "fee": 85,
+      "bonus": 120,
+      "zone": 6,
+      "fit": "c"
+    },
+    "stripe": {
+      "slot": "shell",
+      "name": "斜纹板",
+      "points": 1,
+      "fee": 20,
+      "bonus": 35,
+      "zone": 0,
+      "fit": "all"
+    },
+    "fin": {
+      "slot": "shell",
+      "name": "翼片板",
+      "points": 2,
+      "fee": 45,
+      "bonus": 80,
+      "zone": 1,
+      "fit": "pc"
+    },
+    "coil": {
+      "slot": "shell",
+      "name": "荧光线圈",
+      "points": 3,
+      "fee": 70,
+      "bonus": 115,
+      "zone": 3,
+      "fit": "cs"
+    },
+    "star": {
+      "slot": "emblem",
+      "name": "星徽",
+      "points": 1,
+      "fee": 18,
+      "bonus": 25,
+      "zone": 0,
+      "fit": "all",
+      "group": "iron"
+    },
+    "seal": {
+      "slot": "emblem",
+      "name": "修会印",
+      "points": 1,
+      "fee": 25,
+      "bonus": 38,
+      "zone": 0,
+      "fit": "all",
+      "group": "abbey"
+    },
+    "post": {
+      "slot": "emblem",
+      "name": "邮戳",
+      "points": 1,
+      "fee": 22,
+      "bonus": 30,
+      "zone": 0,
+      "fit": "all",
+      "group": "rust"
+    }
+  },
+  "fits": {
+    "all": [
+      "pistol",
+      "carbine",
+      "scatter"
+    ],
+    "pc": [
+      "pistol",
+      "carbine"
+    ],
+    "ps": [
+      "pistol",
+      "scatter"
+    ],
+    "cs": [
+      "carbine",
+      "scatter"
+    ],
+    "c": [
+      "carbine"
+    ]
+  },
+  "sources": {
+    "market": {
+      "magazine": "ps",
+      "grip": "ps",
+      "slide": "pc"
+    },
+    "abbey": {
+      "magazine": "pc",
+      "grip": "pc",
+      "slide": "ps"
+    }
+  },
+  "wish_bonus": 65,
+  "emblem_bonus": 35
+}

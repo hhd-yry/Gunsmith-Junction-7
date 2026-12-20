@@ -3,6 +3,8 @@ extends SubViewportContainer
 ## 不写入共享 GLB，不改变碰撞体、透明轮廓或装配数据。
 
 const Catalog := preload("res://sim/part_catalog.gd")
+const Art := preload("res://ui/variant_art.gd")
+const VARIANT := "VariantArt"
 const HOME := Vector2(-0.11, -0.16)
 const MARKS := "FinishMarks"
 const PAINTED := ["slide", "frame", "grip", "magazine"]
@@ -11,12 +13,31 @@ const BRASS := Color("#f5c27b")
 
 var _turntable := Node3D.new()
 var _parts := {}
+var _base_positions := {}
 var _angles := HOME
 var _dragging := false
 var _design := {}
+var _camera: Camera3D
+var _extent := Vector3(0.10, 0.08, 0.02)
+
+static func inspection_scale(family: String) -> float:
+	return {"carbine": 0.98, "scatter": 1.20}.get(family, 1.45)
+
+
+static func set_variant_visible(parts: Dictionary, on: bool) -> void:
+	if parts.has("frame"):
+		var shell := parts.frame.get_node_or_null("Model/" + VARIANT) as MeshInstance3D
+		if shell:
+			shell.visible = on
 
 
 static func apply_to(parts: Dictionary, design: Dictionary) -> void:
+	var frame: Node3D = parts.frame.get_node("Model") if parts.has("frame") else null
+	if frame:
+		var prior := frame.get_node_or_null(VARIANT)
+		if prior:
+			frame.remove_child(prior)
+			prior.queue_free()
 	var paint: String = design.get("color", "")
 	for key in PAINTED:
 		if not parts.has(key):
@@ -31,6 +52,15 @@ static func apply_to(parts: Dictionary, design: Dictionary) -> void:
 			var caption: String = design.get("title" if key == "slide" else "engraving", "")
 			if not caption.is_empty() or not paint.is_empty():
 				_inlay(model, key, paint, caption)
+	var family: String = design.get("family", "pistol")
+	var options: Dictionary = design.get("mods", {})
+	if frame and (family in ["carbine", "scatter"] or options.values().any(func(id): return id != "")):
+		var form := MeshInstance3D.new()
+		form.name = VARIANT
+		form.mesh = Art.new().build(design)
+		form.position = Vector3(0,0.0115,0)
+		form.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		frame.add_child(form)
 
 
 static func _coat(key: String, paint: String) -> Color:
@@ -142,6 +172,7 @@ func _ready() -> void:
 	add_child(mat)
 	mat.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	var camera := Camera3D.new()
+	_camera = camera
 	camera.projection = Camera3D.PROJECTION_ORTHOGONAL
 	camera.size = 0.194
 	camera.near = 0.01
@@ -161,14 +192,14 @@ func _ready() -> void:
 		var source := load("res://art/models/%s.glb" % slot.id) as PackedScene
 		var part := Node3D.new()
 		part.name = slot.id
-		part.position = slot.pos - Vector3(0.029, -0.006, 0)
+		_base_positions[slot.id] = slot.pos
 		var model := source.instantiate()
 		model.name = "Model"
 		part.add_child(model)
 		_turntable.add_child(part)
 		_parts[slot.id] = part
-	_turn()
-	apply_to(_parts, _design)
+	resized.connect(_turn)
+	display(_design)
 
 
 func _lamp(parent: SubViewport, angles: Vector3, tint: Color, power: float) -> void:
@@ -183,10 +214,24 @@ func display(design: Dictionary) -> void:
 	_design = design.duplicate()
 	if not _parts.is_empty():
 		apply_to(_parts, _design)
+		var family: String = design.get("family", "pistol")
+		var w: float = {"carbine": 0.46, "scatter": 0.37}.get(family, 0.21)
+		var x: float = 0.040 if family in ["carbine", "scatter"] else 0.029
+		var has_sight := str(design.get("mods", {}).get("sight", "")) != ""
+		var center := Vector3(x, 0.007 if has_sight else -0.006, 0)
+		_extent = Vector3(w * 0.5, 0.097 if has_sight else 0.08, 0.029)
+		for id in _parts:
+			_parts[id].position = _base_positions[id] - center
+		_turn()
 
 
 func _turn() -> void:
 	_turntable.basis = Basis(Vector3.RIGHT, _angles.x) * Basis(Vector3.UP, _angles.y)
+	if _camera and size.x > 0:
+		var inverse := _turntable.basis.transposed()
+		var w := _extent.dot(inverse.x.abs()) * size.y / size.x
+		var h := _extent.dot(inverse.y.abs())
+		_camera.size = maxf(0.194, maxf(w, h) * 2.22)
 
 
 func _gui_input(event: InputEvent) -> void:

@@ -12,6 +12,7 @@ var _stock: Button
 var _submit: Button
 var _ledger: Button
 var _finish: Button
+var _mods: Button
 var _range: Button
 var _must_test := false
 
@@ -25,19 +26,24 @@ func _ready() -> void:
 	add_child(bar)
 	_cash = _label(15, 112, GOLD)
 	_lot = _label(133, 199, TEXT)
-	_shop = _button("shop", 336, 82)
-	_stock = _button("stock", 425, 103)
-	_finish = _button("finish", 535, 82)
+	_shop = _button("shop", 336, 74)
+	_stock = _button("stock", 416, 90)
+	_mods = _button("mods", 512, 75)
+	_mods.text = "改装  M"
+	_mods.add_theme_color_override("font_color", Color("#91dfbc"))
+	_finish = _button("finish", 593, 75)
 	_finish.text = "定制  C"
-	_range = _button("range", 624, 94)
+	_range = _button("range", 674, 78)
 	_range.add_theme_color_override("font_color", Color("#91dfbc"))
-	_ledger = _button("ledger", 725, 82)
-	_submit = _button("submit", 814, 131)
+	_ledger = _button("ledger", 758, 74)
+	_submit = _button("submit", 838, 107)
 
 
 func render(model: Dictionary, lot: Dictionary, completed: bool, save_problem: bool) -> void:
 	_cash.text = "余额  %d" % model.balance
 	_finish.disabled = not model.has("studio")
+	_mods.visible = not model.get("build", {}).is_empty()
+	_stock.size.x = 90 if _mods.visible else 171
 	var trial: Dictionary = model.get("range", {})
 	var passed: bool = trial.get("phase") == "passed"
 	_must_test = not model.settled and trial.get("required", false)

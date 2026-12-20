@@ -23,11 +23,13 @@ var trading := false
 var lot_quality := ""
 var needs_service := false
 var trial: Dictionary = {}
+var build: Dictionary = {}
 var _mode_title: Label
 var _hint: Label
 var _faction: Label
 var _reward: Label
 var _customer: Label
+var _family: Label
 var _request: Label
 var _progress: Label
 var _fill: ColorRect
@@ -67,6 +69,7 @@ func _build_order() -> void:
 	_faction = _label(panel, Rect2(16, 15, 108, 21), 13, GOLD)
 	_reward = _label(panel, Rect2(126, 15, 104, 21), 13, MUTED, HORIZONTAL_ALIGNMENT_RIGHT)
 	_customer = _label(panel, Rect2(16, 41, 214, 32), 21, PAPER)
+	_family = _label(panel, Rect2(114, 42, 116, 32), 14, GOOD, HORIZONTAL_ALIGNMENT_RIGHT)
 	_request = _label(panel, Rect2(16, 80, 214, 48), 14, MUTED)
 	_request.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_request.vertical_alignment = VERTICAL_ALIGNMENT_TOP
@@ -135,6 +138,8 @@ func render(
 	_faction.text = "订单" if faction.is_empty() else "订单  /  " + faction
 	_reward.text = "%d 信用点" % int(order.reward) if status != "invalid" and order.has("reward") else ""
 	_customer.text = str(order.get("customer", "无有效订单"))
+	_customer.size.x = 214 if build.is_empty() else 98
+	_family.text = "" if build.is_empty() else "%s   M" % build.name
 	_request.text = str(order.get("flavor", ""))
 	_progress.text = "%d  /  %d" % [current, total]
 	_fill.size.x = roundf(214.0 * clampf(float(current) / maxi(1, total), 0, 1))
@@ -184,6 +189,20 @@ func render(
 
 
 func _render_metrics(order: Dictionary, state: Dictionary, evaluation: Dictionary, complete: bool) -> void:
+	# 经营工位展示当前方案，独立练习场保留原合同指标。
+	if build.has("equipped"):
+		_columns[0].text = "改装位"
+		_columns[1].text = "点数"
+		_columns[2].text = "当前配件"
+		for i in 3:
+			var part: Dictionary = build.equipped[i]
+			var base := 3 * (i + 1)
+			_columns[base].text = part.slot
+			_columns[base+1].text = str(part.points)
+			_columns[base+1].add_theme_color_override("font_color", GOOD if part.points else MUTED)
+			_columns[base+2].text = part.label
+		_notes.text = "红区 %d%%     改装净额 %+d" % [build.zone,build.bonus-build.fee]
+		return
 	var checks: Array = evaluation.get("checks", [])
 	if not complete and checks.is_empty():
 		checks = _requirements(order.get("spec", {}))

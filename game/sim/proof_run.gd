@@ -33,7 +33,7 @@ func invalidate() -> void:
 	fee = 0
 
 
-func fire(x: int, y: int, fault: String) -> bool:
+func fire(x: int, y: int, fault: String, zone := TIGHT) -> bool:
 	if not phase in ["ready", "firing"] or absi(x) > 100 or absi(y) > 100 or x*x + y*y > 10000:
 		return false
 	if phase == "firing" and fault != _fault:
@@ -57,7 +57,7 @@ func fire(x: int, y: int, fault: String) -> bool:
 		phase = "passed"
 		bonus = 60
 		for point in shots:
-			if point.x * point.x + point.y * point.y > TIGHT * TIGHT:
+			if point.x * point.x + point.y * point.y > zone * zone:
 				bonus = 40
 	return true
 

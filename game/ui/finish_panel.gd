@@ -14,6 +14,7 @@ var _preview := Preview.new()
 var _rules := Rules.new()
 var _state: Dictionary
 var _draft: Dictionary
+var _build: Dictionary
 var _sealed := false
 var _title: LineEdit
 var _engraving: LineEdit
@@ -28,6 +29,7 @@ var _cost: Label
 
 func present(model: Dictionary, _notice: String) -> void:
 	_state = model.studio
+	_build = model.get("build", {})
 	_draft = _state.design.duplicate()
 	_sealed = model.settled
 	_box(0, 0, 466, 313, PANEL)
@@ -35,7 +37,10 @@ func present(model: Dictionary, _notice: String) -> void:
 	_preview.name = "Product"
 	_preview.size = Vector2(466, 242)
 	add_child(_preview)
-	_text("成品预览" if not _sealed else "交付留样", 15, 6, 160, 26, 14, GOLD)
+	var heading := "交付留样" if _sealed else "成品预览"
+	if not _build.is_empty():
+		heading += "   /   " + _build.name
+	_text(heading, 15, 6, 262, 26, 14, GOLD)
 	_text("拖动旋转   /   双击归位", 300, 6, 151, 26, 12, SUB, true)
 	_line = _text("", 16, 245, 435, 30, 15, PAPER)
 	_cost = _text("", 16, 276, 280, 28, 14, SUB)
@@ -137,7 +142,11 @@ func _update() -> void:
 			var hover: bool = state == "hover"
 			_buttons[i].add_theme_stylebox_override(state, _style(tint, GOLD if hover else border, 3))
 	if valid:
-		_preview.display(_draft)
+		# 预览叠加当前枪型与配件，提交定制时仍只传涂装、名称和刻字。
+		if _build.is_empty():
+			_preview.display(_draft)
+		else:
+			_preview.display(_draft.merged({"family": _build.family, "mods": _build.mods}))
 	else:
 		_line.text = "文字含不支持的字符，请修改后重试。"
 

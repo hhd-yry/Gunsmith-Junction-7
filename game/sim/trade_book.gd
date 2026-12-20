@@ -2,6 +2,9 @@ extends RefCounted
 ## 工坊交易簿。报价、库存按批号互斥，账单按现金实际发生的委托归集。
 
 const Catalog := preload("res://sim/part_catalog.gd")
+const Mods := preload("res://sim/mod_catalog.gd")
+var build: Mods
+var plans := {}
 const Proof := preload("res://sim/proof_run.gd")
 var trial := Proof.new()
 const Studio := preload("res://sim/studio.gd")
@@ -46,6 +49,7 @@ func _init(quote: Dictionary = {}) -> void:
 
 func _open_order(quote: Dictionary = {}, returned_id := "") -> void:
 	studio = null
+	build = null
 	trial = Proof.new()
 	_optional = {"grip": "", "slide": ""}
 	_book.issued = {}
@@ -77,6 +81,9 @@ func _open_order(quote: Dictionary = {}, returned_id := "") -> void:
 
 func open_studio(quote: Dictionary, faction: String, rep: Dictionary, reward: int, returning: Dictionary) -> void:
 	studio = Studio.new(round_no, returning.get("design", Finishes.BLANK), faction, rep, reward)
+	build = Mods.new(faction, returning.get("build", Mods.DEFAULT), not _book.returned_id.is_empty())
+	_book.totals.mods = 0
+	_book.totals.mod_bonus = 0
 	_book.totals.finish = 0
 	_book.totals.repairs = 0
 	_book.totals.range_bonus = 0
@@ -91,6 +98,39 @@ func open_studio(quote: Dictionary, faction: String, rep: Dictionary, reward: in
 		old.merge({"id": id, "part": part, "label": "握把" if part == "grip" else "套筒"}, true)
 		_book.stock[id] = old
 		_optional[part] = id
+
+
+func _fits(row: Dictionary) -> bool:
+	return build == null or build.fits(row, build.current.family)
+
+
+func compatible_selection() -> bool:
+	for id in fitted().values():
+		if not id.is_empty() and (not _book.stock.has(id) or not _fits(_book.stock[id])):
+			return false
+	return true
+
+
+func modify(plan: Variant) -> Dictionary:
+	if settled or build == null:
+		return _deny("本单不能改装")
+	var prior := build.current
+	var result := build.install(plan)
+	if not result.ok:
+		return result
+	var removed := PackedStringArray()
+	var selection := fitted()
+	for part in selection:
+		var id: String = selection[part]
+		if not id.is_empty() and not _fits(_book.stock[id]):
+			_choose(part, "")
+			removed.append(id)
+	if prior.family != build.current.family or prior.mods.sight != build.current.mods.sight or prior.mods.shell != build.current.mods.shell:
+		trial.invalidate()
+	if not removed.is_empty():
+		result.message += " 不适配的 %s 已退回库存。" % "、".join(removed)
+	plans[build.current.family] = build.current.duplicate(true)
+	return _record(["modify", build.current.duplicate(true)], result.message)
 
 
 func fitted() -> Dictionary:
@@ -115,6 +155,8 @@ func _choose(part: String, id: String) -> void:
 func bid(id: String, amount: int) -> Dictionary:
 	if settled or studio == null or (_on_credit() and id != "client"):
 		return _deny("本单当前不能议价")
+	if _book.offers.has(id) and not _fits(_book.offers[id]):
+		return _deny("这批货不适配当前枪型，按 M 查看改装方案")
 	var result := studio.bid(id, amount, _book.offers)
 	if result.ok:
 		_record(["bid", id, amount], result.message)
@@ -159,6 +201,9 @@ func _visible(rows: Dictionary) -> Array:
 	var result := rows.values().duplicate(true)
 	for row in result:
 		row.erase("_good")
+		if build != null:
+			row.compatible = _fits(row)
+			row.fit_text = build.fit_text(build.fit_for(row.source, row.part))
 	return result
 
 
@@ -168,6 +213,8 @@ func buy(id: String) -> Dictionary:
 	if _on_credit():
 		return _deny("请先交付赊领件")
 	var row: Dictionary = _book.offers[id]
+	if not _fits(row):
+		return _deny("这批货不适配当前枪型，未扣款")
 	if studio != null and row.quality == "fail":
 		return _deny("这批货未通过检测，已停止出售")
 	if balance < row.price:
@@ -185,6 +232,8 @@ func test_lot(id: String) -> Dictionary:
 	if settled or not (_book.offers.has(id) or _book.stock.has(id)):
 		return _deny("当前没有这个批次")
 	var row: Dictionary = _book.offers.get(id, _book.stock.get(id))
+	if not _fits(row):
+		return _deny("这批货不适配当前枪型，未收检测费")
 	if row.source == "returned":
 		return _deny("客户返修件请按 R 试射诊断")
 	if row.quality != "unknown":
@@ -203,6 +252,8 @@ func select_lot(id: String) -> Dictionary:
 func _select_lot(id: String, replay: bool) -> Dictionary:
 	if settled or not _book.stock.has(id):
 		return _deny("当前没有这件库存")
+	if not _fits(_book.stock[id]):
+		return _deny("该批次不适配当前枪型，请换件或按 M 改装")
 	var part: String = _book.stock[id].part
 	# 第三阶段曾允许重选已知瑕疵弹匣。历史记录可重放，实际交付仍需通过品质检查。
 	var old_selection := replay and part == "magazine"
@@ -237,7 +288,7 @@ func recycle(id: String) -> Dictionary:
 
 func _has_certified_except(excluded: String) -> bool:
 	for row in _book.stock.values():
-		if row.part == "magazine" and row.id != excluded and row.quality == "pass":
+		if row.part == "magazine" and row.id != excluded and row.quality == "pass" and _fits(row):
 			return true
 	return false
 
@@ -298,7 +349,9 @@ func fire(x: int, y: int) -> Dictionary:
 		return _deny("当前没有可以试射的成品")
 	var bad := _bad_batch()
 	var fault: String = "" if bad.is_empty() else _book.stock[bad].part
-	if not trial.fire(x, y, fault):
+	if not compatible_selection():
+		return _deny("实装零件不适配，无法试射")
+	if not trial.fire(x, y, fault, build.zone):
 		return _deny("请瞄准纸靶，或先处理本组记录")
 	var text := "已记录第 %d 发" % trial.shots.size()
 	if trial.phase == "passed":
@@ -359,7 +412,11 @@ func settle(order_no: int, reward: int) -> Dictionary:
 		return _deny("返修件尚未拆检，请先拆下末件")
 	if trial.required:
 		return _deny("请完成试射和故障复检，再交付本单")
-	if studio != null and reward != studio.reward() + trial.bonus:
+	if not compatible_selection():
+		return _deny("实装零件不适配，请检查库存")
+	var mod_fee := build.fee if build != null else 0
+	var mod_bonus := build.bonus if build != null else 0
+	if studio != null and reward != studio.reward() + trial.bonus + mod_bonus:
 		return _deny("报价已更新，请重新确认委托")
 	var bad := _bad_batch()
 	if not bad.is_empty():
@@ -370,13 +427,17 @@ func settle(order_no: int, reward: int) -> Dictionary:
 		return _deny("%s %s 未通过验收" % [faulty.label, bad])
 	var row: Dictionary = _book.stock[selected_id]
 	var fee: int = studio.craft.fee if studio != null else 0
-	if balance + reward < fee + (row.price if row.credit else 0):
+	if balance + reward < fee + mod_fee + (row.price if row.credit else 0):
 		return _deny("酬金不足以结清本单费用")
 	if row.credit:
 		_post("purchases", "结清赊领 " + row.id, -row.price)
 	if fee > 0:
 		_post("finish", "定制工费", -fee)
-	_post("income", "委托报酬", reward - trial.bonus)
+	if mod_fee:
+		_post("mods", "改装工费", -mod_fee)
+	_post("income", "委托报酬", reward - trial.bonus - mod_bonus)
+	if mod_bonus:
+		_post("mod_bonus", "枪型与改装", mod_bonus)
 	if trial.bonus:
 		_post("range_bonus", "试射验收", trial.bonus)
 	_book.issued = fitted()
@@ -467,6 +528,7 @@ func replay_entry(event: Array) -> bool:
 	if event.is_empty() or not event[0] is String:
 		return false
 	match event[0]:
+		"modify": return event.size() == 2 and modify(event[1]).ok
 		"reopen": return event.size() == 1 and reopen()
 		"fire":
 			if event.size() != 3:

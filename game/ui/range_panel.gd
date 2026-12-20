@@ -43,11 +43,13 @@ func present(model: Dictionary, message := "", failed := false) -> void:
 	var count := shots.size()
 	var live: bool = not model.settled and model.progress == 9 and trial.phase in ["ready", "firing"]
 	var design: Dictionary = model.studio.design
-	lane.present(shots, design.color, live)
+	var build: Dictionary = model.get("build", {})
+	lane.present(shots, design.color, live, build)
 	var title := "试射道  07" if not trial.service else "返修道  07"
 	_text(title, 37, 10, 148, 42, 24, GOLD)
 	var item: String = design.title if not design.title.is_empty() else model.customer + "的委托"
-	_text("工单 %02d    /    %s" % [model.round_no, item], 201, 10, 335, 42, 18)
+	_text("工单 %02d    /    %s" % [model.round_no, item], 201, 4, 335, 30, 17)
+	_text("%s    ·    红区 %d%%" % [build.get("name", "信使手枪"), int(build.get("zone", 20))], 201, 33, 335, 23, 14, MINT)
 	_text("第 %02d 组" % trial.attempt, 547, 10, 105, 42, 15, MUTED)
 	_text("余额   %d" % model.balance, 655, 10, 128, 42, 16, GOLD)
 	_button("返回工位  Esc" if not model.settled else "返回账单  Esc", "back", 788, 12, 152, 39)
@@ -67,7 +69,7 @@ func present(model: Dictionary, message := "", failed := false) -> void:
 		heading = "复测中" if trial.attempt > 1 else ("返修检查" if trial.service else "三发验收")
 		detail = "等准星回稳，再点击靶面或按空格。"
 		if count == 0:
-			detail = "返修品需排查异常，维修后再打三发。" if trial.service else "合格 +40，三发落在中心区再加 20。"
+			detail = "返修品需排查异常，维修后再打三发。" if trial.service else "合格 +40，三发全中红区再加 20。"
 		_button("击发    空格        %d / 3" % count, "shoot", 616, 365, 306, 46, true)
 	elif trial.phase == "diagnose":
 		heading = "异常    /    " + trial.signal

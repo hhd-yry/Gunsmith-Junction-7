@@ -47,7 +47,7 @@ func _update_order() -> void:
 
 func _sync_quote() -> void:
 	if book.studio != null:
-		order.reward = book.studio.reward() + book.trial.bonus
+		order.reward = book.studio.reward() + book.trial.bonus + book.build.bonus
 
 
 func arrange(slots: Array) -> Array:
@@ -78,7 +78,16 @@ func _index_for(part: String) -> int:
 func _design_record() -> Dictionary:
 	if book.studio == null:
 		return {}
-	return {"design": book.studio.design.duplicate(), "slots": book.fitted(), "paint": book.studio.craft.paint}
+	return {"design": book.studio.design.duplicate(), "slots": book.fitted(), "paint": book.studio.craft.paint,
+		"build": book.build.current.duplicate(true)}
+
+
+func build_model() -> Dictionary:
+	if book.build == null:
+		return {}
+	var model := book.build.model()
+	model.plans = book.plans.duplicate(true)
+	return model
 
 
 func _delivery_lot() -> Dictionary:
@@ -107,6 +116,7 @@ func panel_data() -> Dictionary:
 		"summary": book.summary(), "ledger": book.ledger(), "progress": progress,
 	}
 	if campaign.day > 0:
+		model.build = build_model()
 		model["range"] = book.trial.model()
 		model.campaign = campaign.model()
 		model.studio = book.studio.model(book.fitted())
@@ -141,6 +151,18 @@ func transact(kind: String, id: String = "") -> Dictionary:
 	var previous := book.fitted()
 	var result: Dictionary
 	match kind:
+		"modify":
+			var plan := JSON.new()
+			if plan.parse(id) != OK or book.build == null:
+				return {"ok":false, "message":"无法读取改装方案"}
+			var previous_family: String = book.build.current.family
+			result = book.modify(plan.data)
+			if result.ok and previous_family != book.build.current.family:
+				# 三款枪型使用同一工坊接口。换型后保留公共工序，最后三个选装位重新确认。
+				var cap := 0 if legacy_layout else _index_for("grip")
+				if progress > cap:
+					record_progress(cap)
+					result.message += " 请回工位重装。"
 		"fire":
 			var target := id.split(",")
 			if progress != issued_count + 1:
@@ -211,7 +233,8 @@ func dump_state() -> Dictionary:
 	return {
 		"book": book.dump_state(), "progress": progress, "consumed": consumed_id,
 		"campaign": campaign.snapshot(),
-		"workshop": {"version": 5, "trial": book.trial.model(), "layout": legacy_layout, "parts": book.fitted(), "design": _design_record().get("design", {})},
+		"workshop": {"version": 6, "build": book.build.current.duplicate(true) if book.build != null else {},
+			"trial": book.trial.model(), "layout": legacy_layout, "parts": book.fitted(), "design": _design_record().get("design", {})},
 		"order_id": order.id, "reward": int(order.reward),
 	}
 
@@ -261,13 +284,17 @@ func restore(data: Dictionary) -> bool:
 		return false
 	if data.has("workshop"):
 		var stamp = data.workshop
-		if not stamp is Dictionary or not _integer(stamp.get("version"), 4, 5) or not stamp.get("layout") is bool:
+		if not stamp is Dictionary or not _integer(stamp.get("version"), 4, 6) or not stamp.get("layout") is bool:
 			return false
 		if not stamp.get("parts") is Dictionary or not stamp.get("design") is Dictionary:
 			return false
 		if stamp.parts != restored.fitted() or stamp.design != candidate._design_record().get("design", {}):
 			return false
-		if stamp.version == 5:
+		if stamp.version == 6:
+			var expected: Dictionary = restored.build.current if restored.build != null else {}
+			if not stamp.get("build") is Dictionary or stamp.build != expected:
+				return false
+		if stamp.version >= 5:
 			# JSON 读档后数值为浮点型，嵌套字典的判等需统一数值类型。
 			var proof := restored.trial.model()
 			if not stamp.get("trial") is Dictionary or (stamp.trial != proof and stamp.trial != JSON.parse_string(JSON.stringify(proof))):
