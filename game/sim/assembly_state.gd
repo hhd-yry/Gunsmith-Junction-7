@@ -73,12 +73,19 @@ func inspect(order: Dictionary, balance: Dictionary) -> Dictionary:
 	return {"state": state, "evaluation": Evaluator.evaluate(order, state, complete)}
 
 
-func submit(order: Dictionary, balance: Dictionary) -> Dictionary:
+func submit(order: Dictionary, balance: Dictionary, approve: Callable = Callable()) -> Dictionary:
 	# 只有首次通过时才发出收据。拒收后允许返工或再试。
 	if delivered:
 		return {}
 	var report := inspect(order, balance)
 	if report.evaluation.status == "passed":
+		# 交货前最后一道检查。拒收保留原装配，只有库存扣除与入账成功才封存。
+		if approve.is_valid():
+			var acceptance: Dictionary = approve.call(order.id, _installed.back().instance_id, int(order.reward))
+			if not acceptance.ok:
+				report.evaluation.status = "rejected"
+				report.evaluation.reason = acceptance.message
+				return report
 		report.order_id = order.id
 		report.reward = int(order.reward)
 		_receipt = report.duplicate(true)

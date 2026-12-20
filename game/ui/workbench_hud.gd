@@ -19,6 +19,8 @@ const MODES := {
 
 var readout: RichTextLabel
 var message: Label
+var trading := false
+var lot_quality := ""
 var _mode_title: Label
 var _hint: Label
 var _faction: Label
@@ -100,6 +102,8 @@ func set_mode(mode: String) -> void:
 	var hints: Array = MODES.get(mode, MODES.idle)
 	_mode_title.text = hints[0]
 	_hint.text = hints[1]
+	if trading and mode == "delivered":
+		_hint.text = "左键旋转成品      L  查看账单      N  下一单"
 	if mode != "idle" and _tip != null:
 		_tip.hide()
 
@@ -147,12 +151,16 @@ func render(
 			"尚未装全   ·   已装 %.0f g" % float(state.get("mass", 0)))
 	elif delivered:
 		readout.text = _headline("已交付", GOOD) + "订单验收通过"
+	elif trading and lot_quality == "fail":
+		readout.text = _headline("弹匣批次不合格", BAD) + "按 I 换货，可保留其他八件"
 	elif status == "rejected":
 		var failed := PackedStringArray()
 		for check in evaluation.checks:
 			if not check["pass"]:
 				failed.append(check.label)
 		readout.text = _headline("验收未通过", BAD) + "未达标   " + "、".join(failed)
+	elif trading and lot_quality == "unknown":
+		readout.text = _headline("批次待验", GOLD) + "I  先检测    T  直接交付"
 	else:
 		readout.text = _headline("装配完成", GOOD) + "按 T 交付订单"
 	_render_metrics(order, state, evaluation, complete)

@@ -14,6 +14,9 @@ SUITES = [
     ("assembly_tests", r"装配与套件测试 (\d+) 项，失败 0 项"),
     ("order_tests", r"订单验收测试 (\d+) 项，失败 0 项"),
     ("bench_tests", r"汇总：(\d+) 项，\1 项通过，0 项未通过。.*未命中 0 次"),
+    ("trade_tests", r"交易簿测试 (\d+) 项，失败 0 项"),
+    ("save_tests", r"存档测试 (\d+) 项，失败 0 项"),
+    ("workshop_tests", r"经营流程测试 (\d+) 项，失败 0 项"),
 ]
 
 

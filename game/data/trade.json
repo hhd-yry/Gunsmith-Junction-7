@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "opening": 1200,
+  "salvage": 120,
+  "standard": {
+    "name": "铁垒原厂",
+    "price": 620,
+    "clue": "附原厂合格证，可直接交货。"
+  },
+  "market": {
+    "name": "锈市散货",
+    "fee": 60,
+    "lots": [
+      {"price": 340, "clue": "封条贴了两层，单据上有涂改。", "good": false},
+      {"price": 320, "clue": "整批清仓，票号和箱签相符。", "good": true},
+      {"price": 370, "clue": "箱角受潮，封签还是完整的。", "good": true},
+      {"price": 310, "clue": "票号缺了一角，摊主不肯补单。", "good": false},
+      {"price": 350, "clue": "旧箱重新封过，附有仓库收条。", "good": true},
+      {"price": 360, "clue": "票据齐全，箱签却是另一批号。", "good": false},
+      {"price": 330, "clue": "转站余货，还留着原仓封签。", "good": true},
+      {"price": 340, "clue": "箱上有退货章，原因被刮掉了。", "good": false},
+      {"price": 310, "clue": "急售清仓，摊主愿意出具票据。", "good": true},
+      {"price": 360, "clue": "箱子有些旧，交接记录齐全。", "good": true}
+    ]
+  },
+  "credit": {
+    "name": "铁垒赊领",
+    "clue": "合格件。本单必须使用，货款从报酬里扣。"
+  }
+}

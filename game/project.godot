@@ -11,7 +11,7 @@ config_version=5
 [application]
 
 config/name="Gunsmith Junction-7"
-run/main_scene="res://scenes/main.tscn"
+run/main_scene="res://scenes/workshop.tscn"
 config/features=PackedStringArray("4.7", "Forward Plus")
 config/icon="res://icon.svg"
 

@@ -1,0 +1,259 @@
+extends SceneTree
+## 经营场景端到端测试。点击真实控件和三维碰撞体，仅用独立的临时档。
+## 带图形运行时可加 -- --shots 生成实际游玩截图到 user://workshop-shots。
+
+const Scene := preload("res://scenes/workshop.tscn")
+const Session := preload("res://sim/workshop_session.gd")
+var game
+var checks := 0
+var failures := 0
+var path := "user://workshop-test-%d-%d.json" % [OS.get_process_id(), Time.get_ticks_usec()]
+var capture := "--shots" in OS.get_cmdline_user_args()
+
+
+func _initialize() -> void:
+	call_deferred("_run")
+
+
+func _frames(count: int) -> void:
+	for i in count:
+		await process_frame
+
+
+func _check(condition: bool, label: String) -> void:
+	checks += 1
+	if not condition:
+		failures += 1
+		print("FAIL  ", label)
+
+
+func _shot(title: String) -> void:
+	if not capture:
+		return
+	var folder := ProjectSettings.globalize_path("user://workshop-shots")
+	DirAccess.make_dir_recursive_absolute(folder)
+	await _frames(6)
+	RenderingServer.force_draw()
+	var saved := root.get_texture().get_image().save_png(folder.path_join(title + ".png"))
+	print("截图 ", title, " ", error_string(saved), " ", folder)
+
+
+func _start() -> void:
+	if is_instance_valid(game):
+		game.queue_free()
+		await _frames(2)
+	game = Scene.instantiate()
+	game.save_path = path
+	root.add_child(game)
+	await _frames(5)
+
+
+func _key(code: Key) -> void:
+	for down in [true, false]:
+		var event := InputEventKey.new()
+		event.keycode = code
+		event.pressed = down
+		root.push_input(event, true)
+	await _frames(4)
+
+
+func _mouse(point: Vector2, down: bool) -> void:
+	var motion := InputEventMouseMotion.new()
+	motion.position = point
+	motion.global_position = point
+	root.push_input(motion, true)
+	var event := InputEventMouseButton.new()
+	event.button_index = MOUSE_BUTTON_LEFT
+	event.position = point
+	event.global_position = point
+	event.pressed = down
+	root.push_input(event, true)
+
+
+func _click(id: String) -> void:
+	var target: Node = game.terminal if game.terminal.visible else game.dock
+	var button := target.find_child(id, true, false) as Button
+	if not is_instance_valid(button) or button.disabled or not button.is_visible_in_tree():
+		_check(false, "找不到可用按钮 " + id)
+		return
+	var point := button.get_global_rect().get_center()
+	_mouse(point, true)
+	await _frames(1)
+	_mouse(point, false)
+	await _frames(5)
+
+
+func _install(index: int) -> void:
+	var bench = game.bench
+	var part = bench._parts_by_slot[bench._slots[index].id]
+	bench._debug_mouse = bench._camera.unproject_position(part.global_position)
+	await _frames(2)
+	_mouse(bench._debug_mouse, true)
+	_check(bench._held_part == part, "取件 %d" % index)
+	if index == 0:
+		await _key(KEY_B)
+		_check(not game.terminal.visible, "拖动时禁止切到采购")
+	bench._debug_mouse = bench._camera.unproject_position(bench._ghost_nodes[index].global_position)
+	await _frames(2)
+	_mouse(bench._debug_mouse, false)
+	bench._debug_mouse = Vector2.ZERO
+	await _frames(48 if index == 8 else 22)
+	_check(game.shift.progress == index + 1, "安装并记录进度 %d" % index)
+
+
+func _watchdog() -> void:
+	push_error("经营流程测试未执行完毕")
+	quit(2)
+
+
+func _run() -> void:
+	create_timer(70.0).timeout.connect(_watchdog)
+	await _start()
+	_check(game.terminal.visible and game._page == "shop" and game.shift.book.balance == 1200, "开局采购")
+	_check(not FileAccess.file_exists(path), "浏览不写档")
+	await _shot("01-shop")
+	await _click("bench")
+	_check(not game.bench._parts_by_slot.magazine.visible and game.bench._parts_by_slot.magazine.collision_layer == 0, "未买不能拿")
+	for i in 4:
+		await _install(i)
+	await _start()
+	_check(game.shift.progress == 4 and game.shift.book.balance == 1200, "中途读档")
+	await _key(KEY_ESCAPE)
+	_check(game.bench._current_index == 4, "关面板不误撤销")
+	for i in range(4, 8):
+		await _install(i)
+	await _key(KEY_T)
+	_check(not game.bench._delivered and game.shift.book.ledger().is_empty(), "缺货不能交单")
+	await _click("shop")
+	await _click("buy_B-001")
+	_check(game._page == "stock" and game.shift.book.balance == 860 and game.shift.selected().quality == "unknown", "盲买未测件")
+	await _click("bench")
+	_check(game.bench._slots.back().instance_id == "B-001", "工位实物绑定采购批号")
+	await _install(8)
+	await _key(KEY_T)
+	_check(game.terminal.visible and game._page == "stock" and not game.shift.book.settled, "拒收返回库存")
+	_check(game.shift.book.balance == 860 and game.shift.book.summary().income == 0 and game.shift.selected().quality == "fail", "拒收不收费不发钱")
+	await _shot("02-rejected")
+	await _click("replace")
+	_check(game._page == "shop" and game.shift.book.balance == 860, "换货入口不自动消费")
+	await _start()
+	_check(game.shift.progress == 9 and game.shift.selected().quality == "fail", "重启仍保留拒收信息")
+	await _click("recycle_B-001")
+	_check(game.shift.progress == 8 and game.shift.book.balance == 980 and game.shift.book.stock().is_empty(), "回收只拆末件")
+	await _click("shop")
+	await _click("buy_A-001")
+	_check(game.shift.book.balance == 360 and game.shift.selected().quality == "pass", "改用认证件")
+	await _click("bench")
+	_check(game.bench._current_index == 8, "保留客户供件")
+	await _shot("03-bench")
+	await _install(8)
+	var session = game.shift
+	_check(not session.approve(session.order.id, "B-001", 900).ok, "禁止替换实装批号")
+	_check(not session.approve("other", "A-001", 900).ok, "禁止串单")
+	_check(not session.approve(session.order.id, "A-001", 901).ok and session.book.balance == 360, "禁止改报酬")
+	await _shot("04-ready")
+	await _click("submit")
+	_check(game._page == "ledger" and session.book.settled and session.book.balance == 1260, "收取首单报酬")
+	_check(session.book.summary().net == 60 and session.book.stock().is_empty() and session.consumed_id == "A-001", "扣除两次采购，加回回收款")
+	await _shot("05-ledger")
+	var forged: Dictionary = session.dump_state()
+	forged.consumed = "B-001"
+	_check(not Session.new().restore(forged), "拒绝伪造已交付批号")
+	await _start()
+	_check(game._page == "ledger" and game.shift.book.balance == 1260 and game.shift.book.settled, "结算后读档")
+	await _click("bench")
+	await _key(KEY_T)
+	_check(game.bench._delivered and game.shift.book.balance == 1260 and game.shift.book.ledger().size() == 4, "成品不得重复入账")
+	await _key(KEY_N)
+	_check(game.shift.progress == 8 and game.shift.book.round_no == 2 and game.shift.book.summary().opening == 1260, "跨单承接")
+	forged = game.shift.dump_state()
+	for event in forged.book.events:
+		if event[0] == "settle":
+			event[2] += 10
+	forged.book.balance += 10
+	_check(not Session.new().restore(forged), "拒绝篡改前单酬金")
+	await _click("test_B-002")
+	_check(game.shift.book.balance == 1200 and game.shift.book.offers()[1].quality == "pass", "先检合格")
+	await _shot("06-test")
+	await _click("buy_B-002")
+	_check(game.shift.selected().quality == "pass" and game.shift.book.balance == 880, "买入沿用检测结果")
+	await _start()
+	_check(game.shift.selected().quality == "pass" and game.shift.book.summary().fees == 60, "重启保留检测结果和费用")
+	await _click("bench")
+	await _key(KEY_I)
+	_check(game._page == "stock" and game.terminal.visible, "库存快捷键")
+	await _key(KEY_L)
+	_check(game._page == "ledger" and game.shift.book.summary().net == -380, "账单含未交付支出")
+	await _key(KEY_ESCAPE)
+	await _install(8)
+	await _key(KEY_T)
+	_check(game.shift.book.balance == 1640 and game.shift.book.summary().net == 380, "第二单按合同结算")
+	await _shot("07-second")
+	await _click("next")
+	await _click("buy_A-003")
+	await _click("shop")
+	await _click("buy_B-003")
+	await _click("test_B-003")
+	_check(game.shift.selected().quality == "pass" and game.shift.book.balance == 590, "先买再测")
+	await _shot("08-stock")
+	await _click("bench")
+	await _install(8)
+	await _click("stock")
+	await _click("select_A-003")
+	_check(game.shift.progress == 8 and game.shift.book.stock().size() == 2, "切换批次需重装")
+	await _click("bench")
+	await _install(8)
+	await _click("submit")
+	await _click("next")
+	await _start()
+	_check(game.shift.book.stock().size() == 1 and game.shift.book.stock().front().id == "B-003", "余货跨单并读档")
+	await _click("stock")
+	await _click("select_B-003")
+	await _click("bench")
+	await _install(8)
+	await _key(KEY_T)
+	_check(game.shift.book.balance == 2470 and game.shift.book.summary().net == 900 and game.shift.book.stock().is_empty(), "复用库存无需重复采购")
+	await _click("ask_restart")
+	_check(game.terminal.confirming and game.shift.book.balance == 2470, "开新局需要确认")
+	await _key(KEY_N)
+	await _key(KEY_ESCAPE)
+	_check(not game.terminal.confirming and game.shift.book.round_no == 4 and game.shift.book.balance == 2470, "取消重开保留旧单")
+	await _click("ask_restart")
+	await _click("restart")
+	await _start()
+	_check(game.shift.book.round_no == 1 and game.shift.book.balance == 1200 and game.shift.progress == 0, "确认后保存新局")
+	await _click("test_B-001")
+	_check(not game.terminal.find_child("buy_B-001", true, false) and game.shift.book.balance == 1140, "已检出的次品不能误购")
+	await _shot("09-screened")
+	await _click("buy_A-001")
+	await _click("bench")
+	await _shot("10-first")
+	for i in 9:
+		await _install(i)
+	await _key(KEY_T)
+	_check(game.shift.book.balance == 1420 and game.shift.book.summary().net == 220, "首单避开次品")
+	await _shot("11-careful")
+	await _click("next")
+	await _click("buy_B-002")
+	await _click("shop")
+	await _click("buy_A-002")
+	await _click("recycle_A-002")
+	await _click("shop")
+	_check(game.shift.book.balance == 600 and game.shift.book.can_credit(), "现金不足允许赊领")
+	await _shot("12-credit")
+	await _click("credit")
+	await _start()
+	_check(game.shift.selected().id == "C-002" and game.shift.book.balance == 600, "赊领读档未预扣款")
+	await _click("bench")
+	await _install(8)
+	await _click("submit")
+	_check(game.shift.book.balance == 740 and game.shift.book.summary().purchases == 1560, "交付时扣赊款一次并发放报酬")
+	_check(game.shift.book.stock().size() == 1 and game.shift.book.stock().front().id == "B-002", "赊领未消耗自购库存")
+	game.queue_free()
+	await _frames(3)
+	for suffix in ["", ".bak"]:
+		var file := ProjectSettings.globalize_path(path + suffix)
+		if FileAccess.file_exists(file):
+			DirAccess.remove_absolute(file)
+	print("经营流程测试 %d 项，失败 %d 项" % [checks, failures])
+	quit(1 if failures else 0)

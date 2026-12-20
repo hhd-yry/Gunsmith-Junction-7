@@ -1,0 +1,180 @@
+extends Node
+## 经营场景。终端和工位互斥，跨场景只保留可序列化的业务状态。
+
+const Session := preload("res://sim/workshop_session.gd")
+const Storage := preload("res://sim/shift_save.gd")
+const Terminal := preload("res://ui/trade_panel.gd")
+const Dock := preload("res://ui/shift_dock.gd")
+const Bench := preload("res://scenes/main.tscn")
+const Audio := preload("res://ui/bench_audio.gd")
+
+var save_path := Storage.DEFAULT_PATH
+var shift := Session.new()
+var terminal := Terminal.new()
+var dock := Dock.new()
+var _sound := Audio.new()
+var bench
+var _store: Storage
+var _page := "shop"
+var _save_problem := false
+var _read_only := false
+
+
+func _ready() -> void:
+	add_child(_sound)
+	add_child(terminal)
+	add_child(dock)
+	dock.hide()
+	terminal.action.connect(_trade)
+	dock.navigate.connect(_navigate)
+	var notice := _resume()
+	if shift.book.settled:
+		_page = "ledger"
+	elif not shift.book.selected_id.is_empty():
+		_page = "stock"
+	_open(_page, notice)
+
+
+func _resume() -> String:
+	if save_path.is_empty():
+		return ""
+	_store = Storage.new(save_path)
+	if not _store.has_data():
+		return ""
+	var fallback := false
+	for snapshot in _store.load_candidates():
+		if shift.restore(snapshot):
+			var title := "已从备份恢复" if fallback or not _store.last_error.is_empty() else "已继续上次进度"
+			return "%s   ·   第 %d 单   ·   装配 %d / 9" % [title, shift.book.round_no, shift.progress]
+		fallback = true
+	# 不覆盖无法识别的旧档。仍可在内存中体验完整流程。
+	_read_only = true
+	_save_problem = true
+	return "存档无法读取，已保留原文件。本次试玩不会覆盖旧档。"
+
+
+func _persist() -> void:
+	if _store != null and not _read_only:
+		_save_problem = not _store.save(shift.dump_state())
+	if is_instance_valid(bench) and dock.visible:
+		_update_dock()
+
+
+func _update_dock() -> void:
+	dock.render(shift.panel_data(), shift.selected(), shift.progress > shift.issued_count, _save_problem)
+
+
+func _open(tab: String, notice := "") -> void:
+	if is_instance_valid(bench):
+		bench.set_process_unhandled_input(false)
+		bench.set_physics_process(false)
+		# 退出工位即释放三维场景，避免终端后面继续渲染或同时存在两套工位。
+		bench.queue_free()
+		bench = null
+	dock.hide()
+	Input.set_default_cursor_shape(Input.CURSOR_ARROW)
+	_page = "ledger" if shift.book.settled else tab
+	if _save_problem:
+		notice += "   本轮未存档。"
+	terminal.present(shift.panel_data(), _page, notice)
+
+
+func _to_bench() -> void:
+	terminal.hide()
+	# 从真实库存重建，不复用已切换批次的碰撞体或过期检测信息。
+	bench = Bench.instantiate()
+	bench.shift = shift
+	bench.sound = _sound
+	bench.progress_changed.connect(_persist)
+	bench.submitted.connect(_on_submission)
+	add_child(bench)
+	_update_dock()
+	dock.show()
+
+
+func _trade(kind: String, id: String = "") -> void:
+	if not terminal.visible:
+		return
+	match kind:
+		"shop", "stock", "ledger":
+			_open(kind)
+			return
+		"bench":
+			_to_bench()
+			return
+		"restart":
+			if _page == "ledger" and terminal.confirming:
+				var fresh := Session.new()
+				if _store != null and (_read_only or not _store.save(fresh.dump_state())):
+					_open("ledger", "无法保存新进度，已保留当前工单。")
+					return
+				shift = fresh
+				_save_problem = false
+				_open("shop", "已重新开局。第一单从空工位开始。")
+			return
+	var result := shift.transact(kind, id)
+	if result.ok:
+		_sound.play_cue("undo" if kind == "recycle" else "place")
+		_persist()
+		if kind == "next":
+			_page = "shop"
+			result.message += "。客户已预装八件，可选用上单库存。"
+		elif kind in ["buy", "select", "credit"]:
+			_page = "stock"
+	else:
+		_sound.play_cue("reject")
+	_open(_page, result.message)
+
+
+func _on_submission(accepted: bool, feedback: String) -> void:
+	_persist()
+	if accepted:
+		_open("ledger", "交付通过，报酬已入账。未用的库存会保留到下一单。")
+	else:
+		_open("stock", feedback + "。回收或换货后只需重装末件。")
+
+
+func _navigate(destination: String) -> void:
+	if terminal.visible or not is_instance_valid(bench) or not bench.can_open_terminal():
+		return
+	if destination == "submit":
+		if shift.book.settled:
+			_next()
+		else:
+			bench._deliver()
+	elif destination in ["shop", "stock", "ledger"]:
+		_open(destination)
+
+
+func _next() -> void:
+	if not shift.book.settled:
+		return
+	if not terminal.visible:
+		_open("ledger")
+	_trade("next")
+
+
+func _input(event: InputEvent) -> void:
+	if not event is InputEventKey or not event.pressed or event.echo:
+		return
+	if terminal.visible and terminal.confirming:
+		if event.keycode == KEY_ESCAPE:
+			_open("ledger")
+			get_viewport().set_input_as_handled()
+		return
+	var tab: String = {KEY_B: "shop", KEY_I: "stock", KEY_L: "ledger"}.get(event.keycode, "")
+	if not tab.is_empty():
+		if terminal.visible:
+			_open(tab)
+		else:
+			_navigate(tab)
+	elif event.keycode == KEY_N and shift.book.settled:
+		_next()
+	elif terminal.visible and event.keycode == KEY_ESCAPE:
+		_to_bench()
+	elif terminal.visible and event.keycode == KEY_F11:
+		var full := DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED if full else DisplayServer.WINDOW_MODE_FULLSCREEN)
+	else:
+		return
+	get_viewport().set_input_as_handled()

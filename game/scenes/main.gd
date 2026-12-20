@@ -1,6 +1,13 @@
 extends Node3D
 ## 单笔委托的场景协调器。装配只在接收命令时改变，动画回调只更新视图。
 
+signal progress_changed
+signal submitted(accepted: bool, feedback: String)
+
+# 由经营场景注入。独立运行此场景时仍可用全套客户供料做练习。
+var shift
+var _lot: Dictionary = {}
+
 const Catalog := preload("res://sim/part_catalog.gd")
 const Assembly := preload("res://sim/assembly_state.gd")
 const Solver := preload("res://sim/ballistics.gd")
@@ -18,7 +25,7 @@ enum Mode { IDLE, HELD, PART, FRAME }
 
 var _view := View.new()
 var _hud := Hud.new()
-var _sound := Audio.new()
+var sound: Audio
 var _guides := Guides.new()
 var _assembly: Assembly
 var _slots: Array
@@ -67,14 +74,61 @@ func _ready() -> void:
 		push_error(_message.text)
 		return
 	_slots = kit.slots
+	if shift != null:
+		_order = shift.order
+		_lot = shift.selected()
+		_hud.trading = true
+		_message.position = Vector2(16, 451)
+		_message.size = Vector2(672, 34)
+		_message.add_theme_font_size_override("font_size", 14)
+		if not _lot.is_empty():
+			_slots.back().instance_id = _lot.id
 	_assembly = Assembly.new(_slots, kit.base)
 	add_child(_view)
-	add_child(_sound)
+	if sound == null:
+		sound = Audio.new()
+		add_child(sound)
 	_parts_by_slot = _view.build(_slots, self)
 	for body in _parts_by_slot.values():
 		_instances[body.get_meta("slot").instance_id] = body
+	if shift != null:
+		_restore_job()
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	_refresh()
+
+
+func _restore_job() -> void:
+	if _lot.is_empty():
+		var missing: Node3D = _parts_by_slot[_slots.back().id]
+		missing.visible = false
+		missing.collision_layer = 0
+	for index in shift.progress:
+		var slot: Dictionary = _slots[index]
+		var part: Node3D = _parts_by_slot[slot.id]
+		if not _assembly.install(slot):
+			push_error("无法还原装配进度")
+			return
+		part.collision_layer = 0
+		part.reparent(_gun_root, false)
+		part.transform = _view.installed_transform(part, index)
+		_view.cast_shadow(part, false)
+	if shift.book.settled:
+		# 收据已入账。仅复原显示，不能再次请求结算。
+		_assembly.submit(_order, _balance)
+		_mode = Mode.FRAME
+		_gun_root.global_transform = _inspection_transform()
+	if _lot.is_empty():
+		_message.text = "客户提供八件。按 B 采购弹匣，或按 I 从库存选用。"
+
+
+func can_open_terminal() -> bool:
+	return not _busy and _mode != Mode.HELD
+
+
+func _record_progress() -> void:
+	if shift != null:
+		shift.progress = _current_index
+		progress_changed.emit()
 
 
 func _pointer() -> Vector2:
@@ -103,7 +157,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		if event.keycode == KEY_F11:
 			var full := DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN
 			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED if full else DisplayServer.WINDOW_MODE_FULLSCREEN)
-		elif _delivered and event.keycode == KEY_R:
+		elif _delivered and event.keycode == KEY_R and shift == null:
 			get_tree().reload_current_scene()
 		elif not _busy and not _delivered:
 			match event.keycode:
@@ -163,6 +217,8 @@ func _cancel(right_click: bool) -> void:
 func _next_part() -> Node3D:
 	if _current_index >= _slots.size():
 		return null
+	if shift != null and _lot.is_empty() and _current_index == shift.issued_count:
+		return null
 	return _parts_by_slot[_slots[_current_index].id]
 
 
@@ -214,10 +270,11 @@ func _drop(point: Vector2) -> void:
 	if not _assembly.install(actual):
 		_return(part, "零件状态已改变，请重新选择。", true)
 		return
+	_record_progress()
 	_view.highlight(part, false)
 	_view.cast_shadow(part, false)
 	part.reparent(_gun_root, true)
-	_sound.play_cue("place")
+	sound.play_cue("place")
 	_message.text = ""
 	_begin_motion()
 	var tween := _move(part, _gun_root.global_transform * _view.installed_transform(part, index), PLACE_TIME)
@@ -254,8 +311,9 @@ func _undo() -> void:
 		_message.text = "还没有可拆卸的零件。"
 		return
 	var actual: Node3D = _instances[instance_id]
+	_record_progress()
 	actual.reparent(self, true)
-	_sound.play_cue("undo")
+	sound.play_cue("undo")
 	_return(actual, "已拆下「%s」" % actual.get_meta("slot").label)
 
 
@@ -264,7 +322,7 @@ func _return(part: Node3D, feedback: String, rejected := false) -> void:
 	_isolate(null)
 	if rejected:
 		_view.reject(part)
-		_sound.play_cue("reject")
+		sound.play_cue("reject")
 	if _mode == Mode.FRAME:
 		_move(_gun_root, _view.rest, FOCUS_TIME)
 	_message.text = feedback
@@ -317,16 +375,21 @@ func _frame_focus(enter: bool) -> void:
 	_isolate(_gun_root if enter else null)
 	var target := _view.rest
 	if enter:
-		var center := _camera.project_position(View.FOCUS_CENTER - Vector2(42, 25), 1.18)
-		target = Transform3D(_camera.global_basis.scaled(Vector3.ONE * 1.45), center)
+		target = _inspection_transform()
 	_move(_gun_root, target, FOCUS_TIME).tween_callback(_focus_ready)
+
+
+func _inspection_transform() -> Transform3D:
+	var center := _camera.project_position(View.FOCUS_CENTER - Vector2(42, 25), 1.18)
+	return Transform3D(_camera.global_basis.scaled(Vector3.ONE * 1.45), center)
 
 
 func _isolate(subject: Node3D) -> void:
 	_gun_root.visible = subject == null or subject == _gun_root
 	for part in _instances.values():
 		if part.get_parent() == self:
-			part.visible = subject == null or subject == part
+			var missing: bool = shift != null and _lot.is_empty() and part == _parts_by_slot[_slots.back().id]
+			part.visible = not missing and (subject == null or subject == part)
 
 
 func _focus_ready() -> void:
@@ -352,22 +415,25 @@ func _evaluate() -> Array:
 func _deliver() -> void:
 	if _busy or _delivered or _mode == Mode.HELD or _mode == Mode.PART:
 		return
-	var report := _assembly.submit(_order, _balance)
+	var gate := Callable(shift, "approve") if shift != null else Callable()
+	var report := _assembly.submit(_order, _balance, gate)
 	match report.evaluation.status:
 		"passed":
 			_message.text = "交付通过   +%d 信用点" % report.reward
-			_sound.play_cue("deliver")
+			sound.play_cue("deliver")
 			if _mode != Mode.FRAME:
 				_frame_focus(true)
 		"invalid":
 			_message.text = "无法交付   " + report.evaluation.reason
-			_sound.play_cue("reject")
+			sound.play_cue("reject")
 		"incomplete":
-			_message.text = "请先完成装配。"
+			_message.text = "还缺弹匣，按 B 采购或 I 选用库存。" if not _next_part() else "请先完成装配。"
 		"rejected":
 			_message.text = "交付被拒   " + report.evaluation.reason
-			_sound.play_cue("reject")
+			sound.play_cue("reject")
 	_refresh(report)
+	if shift != null and report.evaluation.status in ["passed", "rejected"]:
+		submitted.emit(_delivered, _message.text)
 
 
 func _refresh(report: Dictionary = {}) -> void:
@@ -375,6 +441,9 @@ func _refresh(report: Dictionary = {}) -> void:
 		report = _assembly.inspect(_order, _balance)
 	var next := _next_part()
 	var next_label: String = next.get_meta("slot").label if next else ""
+	if shift != null and not _complete and not next:
+		next_label = "采购弹匣  [B]"
+		_message.text = "还缺弹匣，按 B 采购或 I 选用库存。"
 	_view.show_target(_current_index)
 	_update_guides()
 	_view.highlight(next, false, _mode == Mode.IDLE)
@@ -384,13 +453,19 @@ func _refresh(report: Dictionary = {}) -> void:
 	if _mode == Mode.PART:
 		var data: Dictionary = _focus_part.get_meta("slot")
 		detail = "%s\n质量   %d g\n\n品质   未检测" % [data.label, data.mass_g]
+		if shift != null:
+			detail = "%s\n质量   %d g\n\n客户供料   已验收" % [data.label, data.mass_g]
+			if data.id == _slots.back().id:
+				var grade: String = {"pass": "合格", "fail": "不合格", "unknown": "未检测"}[_lot.quality]
+				detail = "弹匣   %s\n%s\n\n批次质量   %s" % [_lot.id, _lot.name, grade]
+	_hud.lot_quality = _lot.get("quality", "")
 	_hud.render(_order, _current_index, _slots.size(), next_label, report.state, report.evaluation, _delivered, detail)
 
 
 func _update_guides() -> void:
 	var source := Rect2()
 	var target := Rect2()
-	if not _complete and _mode in [Mode.IDLE, Mode.HELD]:
+	if _next_part() and _mode in [Mode.IDLE, Mode.HELD]:
 		var part := _next_part()
 		if _mode == Mode.IDLE:
 			source = Picking.bounds(_camera, part, part.get_meta("display_size"))
